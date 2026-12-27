@@ -138,6 +138,8 @@ def replace_surface(path, settings, out_dir, artwork):
     import surface
     try:
         return {"video": surface.replace(path, artwork, settings, out_dir)}
+    except surface.DecodeError as exc:
+        raise ProviderError("input.unreadable", str(exc), "check the source video or export it again") from exc
     except surface.Lost as exc:
         raise ProviderError("input.unsuitable", str(exc),
                             "trim the video to the part where the whole surface is visible, mark the corners in another "

@@ -182,6 +182,76 @@ class ReplaceSurface(unittest.TestCase):
         self.assertFalse(video["props"]["has_audio"])
         self.assertEqual(len(frames), self.COUNT)
 
+    def test_truncated_shot_never_publishes_a_shorter_video(self):
+        import surface
+        path = os.path.join(self.dir, "truncated.mp4")
+        subprocess.run([surface.ffmpeg(), "-v", "error", "-i", self.silent, "-c:v", "libx264",
+                        "-g", "1", "-movflags", "+faststart", path], check=True)
+        os.truncate(path, os.path.getsize(path) // 2)
+        problem, _ = self.run_on(path)
+        self.assertEqual(problem["code"], "input.unreadable")
+
+    def test_mp4_cut_between_complete_frames_is_still_incomplete(self):
+        import surface
+        path = os.path.join(self.dir, "missing-packets.mp4")
+        subprocess.run([surface.ffmpeg(), "-v", "error", "-i", self.silent, "-frames:v", "8", "-c:v", "libx264",
+                        "-g", "1", "-movflags", "+faststart", path], check=True)
+        packets = subprocess.check_output([surface.ffmpeg(), "-v", "error", "-i", path, "-c:v", "copy",
+                                           "-f", "framecrc", "-"], text=True)
+        sizes = [int(line.split(",")[4]) for line in packets.splitlines() if not line.startswith("#")]
+        os.truncate(path, os.path.getsize(path) - sum(sizes[-4:]))
+        problem, _ = self.run_on(path)
+        self.assertEqual(problem.get("code"), "input.unreadable")
+
+    def test_paint_failure_closes_encoder_and_preserves_previous_output(self):
+        import surface
+        settings = {"corners": " ".join(f"{x},{y}" for x, y in self.truth[0]),
+                    "at": 0, "surroundings": 0.35, "match_light": False, "keep_in_front": False}
+        with tempfile.TemporaryDirectory() as out:
+            previous = os.path.join(out, "video.mp4")
+            with open(previous, "wb") as f:
+                f.write(b"previous")
+            with patch.object(surface, "paint", side_effect=RuntimeError("paint failed")):
+                with self.assertRaisesRegex(RuntimeError, "paint failed"):
+                    surface.replace(self.silent, self.art, settings, out)
+            self.assertEqual(os.listdir(out), ["video.mp4"])
+            with open(previous, "rb") as f:
+                self.assertEqual(f.read(), b"previous")
+
+    def test_non_square_pixels_keep_their_shape_even_when_rotated(self):
+        import surface
+        wide = os.path.join(self.dir, "wide.mp4")
+        rotated = os.path.join(self.dir, "rotated.mp4")
+        subprocess.run([surface.ffmpeg(), "-v", "error", "-i", self.silent, "-frames:v", "4",
+                        "-vf", "setsar=4/3", "-c:v", "libx264", wide], check=True)
+        subprocess.run([surface.ffmpeg(), "-v", "error", "-display_rotation", "90", "-i", wide,
+                        "-c", "copy", rotated], check=True)
+        for path, size, sar in ((wide, self.SIZE, "4:3"), (rotated, self.SIZE[::-1], "3:4")):
+            with self.subTest(path=path):
+                result, frames = self.run_on(path, corners="0.3,0.3 0.7,0.3 0.7,0.7 0.3,0.7")
+                self.assertEqual(len(frames), 4)
+                self.assertEqual(frames[0].shape[:2], size[::-1])
+                info = subprocess.run([surface.ffmpeg(), "-hide_banner", "-i", result["path"]],
+                                      capture_output=True, text=True).stderr
+                self.assertIn("SAR " + sar, info)
+
+    def test_artwork_respects_jpeg_orientation(self):
+        import cv2
+        import numpy as np
+        import surface
+        artwork = np.zeros((20, 40, 3), np.uint8)
+        artwork[:, :20, 2] = 255
+        jpeg = cv2.imencode(".jpg", artwork)[1].tobytes()
+        # EXIF orientation 6 displays the red left half at the top.
+        exif = bytes.fromhex("ffe1 0022 457869660000 49492a00 08000000 0100 1201 0300 01000000 06000000 00000000")
+        path = os.path.join(self.dir, "upright.jpg")
+        with open(path, "wb") as f:
+            f.write(jpeg[:2] + exif + jpeg[2:])
+        upright = surface.artwork(path)
+        self.assertEqual(upright.shape, (40, 20, 4))
+        self.assertGreater(upright[5, 10, 2], 245)
+        self.assertLess(upright[35, 10, 2], 10)
+
     def test_bad_requests_are_explained(self):
         for settings in ({"corners": "0.1,0.1 0.9,0.1"}, {"corners": "0.1,0.1 0.1,0.9 0.9,0.9 0.9,0.1"},
                          {"corners": "0.1,0.1 0.9,0.9 0.9,0.1 0.1,0.9"}, {"at": 9}):

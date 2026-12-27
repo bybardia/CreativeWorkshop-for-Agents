@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import tempfile
+from contextlib import closing
 
 import cv2
 import numpy as np
@@ -20,6 +21,10 @@ EXACT = ["-sws_flags", "bicubic+accurate_rnd+full_chroma_int+full_chroma_inp"]  
 
 
 class Lost(Exception):
+    pass
+
+
+class DecodeError(Exception):
     pass
 
 
@@ -44,6 +49,24 @@ def corners(text, size):
     return quad
 
 
+def _check_mp4_length(path):
+    """A cut exactly between packets can look like normal EOF even with strict decoding."""
+    with open(path, "rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        offset = 0
+        while offset + 8 <= size:
+            stream.seek(offset)
+            head = stream.read(16)
+            length = int.from_bytes(head[:4], "big")
+            if length == 1:
+                length = int.from_bytes(head[8:16], "big")
+            if length < 8:     # zero means this box extends to EOF
+                return
+            offset += length
+            if head[4:8] == b"mdat" and offset > size:
+                raise DecodeError("the video ends before all its media data is present")
+
+
 class Clip:
     """Upright frames at a steady rate, read as often as needed."""
 
@@ -52,31 +75,37 @@ class Clip:
         video.set(cv2.CAP_PROP_ORIENTATION_AUTO, 1)
         self.fps = video.get(cv2.CAP_PROP_FPS) or 30.0
         ok, first = video.read()
+        # Raw frames keep their pixel grid but lose the pixel aspect ratio. OpenCV
+        # reports the stored ratio even after turning a phone recording upright.
+        x, y = int(video.get(cv2.CAP_PROP_SAR_NUM)), int(video.get(cv2.CAP_PROP_SAR_DEN))
+        if video.get(cv2.CAP_PROP_ORIENTATION_META) % 180 == 90:
+            x, y = y, x
+        self.sar = f"{x}/{y}" if min(x, y) > 0 else "1/1"
         video.release()
         if not ok:
-            raise ValueError("no picture could be read from this file")
+            raise DecodeError("no picture could be read from this file")
         self.path, self.size = path, (first.shape[1], first.shape[0])
         about = subprocess.run([ffmpeg(), "-hide_banner", "-i", path], capture_output=True, text=True,
                                encoding="utf-8", errors="replace").stderr
+        if "Input #0, mov," in about:
+            _check_mp4_length(path)
         self.bt709 = "bt709" in next((line for line in about.splitlines() if "Video:" in line), "")
 
     def __iter__(self):
         width, height = self.size
-        log = tempfile.TemporaryFile()
-        process = subprocess.Popen(
-            [ffmpeg(), "-v", "error", "-i", self.path, "-map", "0:v:0", "-r", f"{self.fps:.6f}",
-             *EXACT, "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], stdout=subprocess.PIPE, stderr=log)
-        try:
-            while True:
-                raw = process.stdout.read(width * height * 3)
-                if len(raw) < width * height * 3:
-                    break
-                yield np.frombuffer(raw, np.uint8).reshape(height, width, 3)
-        finally:
-            process.stdout.close()
-            process.kill()
-            process.wait()
-            log.close()
+        args = [ffmpeg(), "-v", "error", "-xerror", "-abort_on", "empty_output", "-i", self.path,
+                "-map", "0:v:0", "-r", f"{self.fps:.6f}", *EXACT, "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+            try:
+                while raw := process.stdout.read(width * height * 3):
+                    if len(raw) != width * height * 3:
+                        raise DecodeError("the video ended in the middle of a frame")
+                    yield np.frombuffer(raw, np.uint8).reshape(height, width, 3)
+                if process.wait():
+                    raise DecodeError("the video is damaged or incomplete")
+            finally:
+                if process.poll() is None:      # the consumer stopped early
+                    process.kill()
 
 
 def inside(shape, quad, grow=0.0):
@@ -223,7 +252,10 @@ class Surface:
 
 def artwork(path):
     # imread cannot open a Windows path with letters outside the system's code page
-    picture = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_UNCHANGED)
+    data = np.fromfile(path, np.uint8)
+    # IMREAD_UNCHANGED preserves transparency but ignores EXIF rotation. JPEG has no alpha.
+    mode = cv2.IMREAD_COLOR if data[:2].tobytes() == b"\xff\xd8" else cv2.IMREAD_UNCHANGED
+    picture = cv2.imdecode(data, mode)
     if picture is None:
         raise ValueError("the artwork is not a picture that can be read")
     if picture.dtype != np.uint8:
@@ -291,25 +323,27 @@ def replace(path, art_path, settings, out_dir):
         surface = Surface([straighten(picture, quads[min(i, count - 1)]) for i, picture in enumerate(clip) if i % every == 0])
 
         finished = os.path.join(tmp, "video.mp4")
-        colour = (["-vf", "scale=out_color_matrix=bt709:out_range=tv", "-colorspace", "bt709", "-color_primaries", "bt709",
-                   "-color_trc", "bt709"] if clip.bt709 else [])
-        even = [] if not (clip.size[0] % 2 or clip.size[1] % 2) else ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"]
+        filters, colour = [], []
+        if clip.bt709:
+            filters.append("scale=out_color_matrix=bt709:out_range=tv")
+            colour = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
+        if any(side % 2 for side in clip.size):
+            filters.append("pad=ceil(iw/2)*2:ceil(ih/2)*2")
+        filters.append(f"setsar={clip.sar}:max=65535")
         with open(os.path.join(tmp, "log"), "w+b") as log:
-            writer = subprocess.Popen(
-                [ffmpeg(), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", "%dx%d" % clip.size,
-                 "-r", f"{clip.fps:.6f}", "-i", "-", "-i", path, "-map", "0:v:0", "-map", "1:a:0?"]
-                + (even or colour) + EXACT + ["-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
-                                      "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", finished],
-                stdin=subprocess.PIPE, stderr=log)
+            args = [ffmpeg(), "-y", "-v", "error", "-xerror", "-f", "rawvideo", "-pix_fmt", "bgr24",
+                    "-s", "%dx%d" % clip.size, "-r", f"{clip.fps:.6f}", "-i", "-", "-i", path,
+                    "-map", "0:v:0", "-map", "1:a:0?", "-vf", ",".join(filters), *colour, *EXACT,
+                    "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", finished]
             try:
-                for picture, quad in zip(clip, quads):
-                    writer.stdin.write(paint(picture, quad, art, surface, straighten, square, settings).tobytes())
-                writer.stdin.close()
-            except BrokenPipeError:
-                pass
-            finally:
-                code = writer.wait()
-            if code:
+                # Close the input pipe before waiting, even if painting a frame fails.
+                with subprocess.Popen(args, stdin=subprocess.PIPE, stderr=log) as writer, closing(iter(clip)) as frames:
+                    for picture, quad in zip(frames, quads, strict=True):
+                        writer.stdin.write(paint(picture, quad, art, surface, straighten, square, settings).tobytes())
+            except BrokenPipeError as exc:
+                raise RuntimeError("the video encoder stopped before the last frame") from exc
+            if writer.returncode:
                 log.seek(0)
                 raise RuntimeError(log.read().decode("utf-8", "replace")[-300:])
         has_audio = "Audio:" in subprocess.run([ffmpeg(), "-hide_banner", "-i", finished], capture_output=True, text=True,
