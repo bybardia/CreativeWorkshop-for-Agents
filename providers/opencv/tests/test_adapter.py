@@ -203,6 +203,19 @@ class ReplaceSurface(unittest.TestCase):
         problem, _ = self.run_on(path)
         self.assertEqual(problem.get("code"), "input.unreadable")
 
+    def test_tracking_failure_closes_frame_file_even_if_tracker_retains_it(self):
+        import surface
+        settings = {"corners": " ".join(f"{x},{y}" for x, y in self.truth[0]), "at": 0, "surroundings": 0.35}
+        with tempfile.TemporaryDirectory() as out:
+            # Retain the tracker's argument just as a traceback would. Windows
+            # cannot remove the temporary directory while the file is in use.
+            with patch.object(surface, "follow", side_effect=surface.Lost("cut")) as tracker:
+                with self.assertRaisesRegex(surface.Lost, "cut"):
+                    surface.replace(self.silent, self.art, settings, out)
+            frames = tracker.call_args.args[0]
+            self.assertTrue(frames.closed)
+            self.assertEqual(os.listdir(out), [])
+
     def test_paint_failure_closes_encoder_and_preserves_previous_output(self):
         import surface
         settings = {"corners": " ".join(f"{x},{y}" for x, y in self.truth[0]),

@@ -115,13 +115,20 @@ def inside(shape, quad, grow=0.0):
     return mask
 
 
-def follow(gray, start, quad, surroundings, fps):
+def follow(frames, shape, start, quad, surroundings, fps):
     """One 3x3 map per frame, from the marked frame to that frame. Walks out from the marked frame both ways."""
-    def points(i, move):
+    count, height, width = shape
+    stride = height * width
+
+    def read(i):
+        frames.seek(i * stride)
+        return np.frombuffer(frames.read(stride), np.uint8).reshape(height, width)
+
+    def points(frame, move):
         now = cv2.perspectiveTransform(quad[None], move)[0]
-        ring = inside(gray[i].shape, now, surroundings)
-        ring[inside(gray[i].shape, now, -0.06) > 0] = 0
-        found = cv2.goodFeaturesToTrack(gray[i], 600, 0.01, 5, mask=ring)
+        ring = inside(frame.shape, now, surroundings)
+        ring[inside(frame.shape, now, -0.06) > 0] = 0
+        found = cv2.goodFeaturesToTrack(frame, 600, 0.01, 5, mask=ring)
         if found is None:
             return np.empty((0, 1, 2), np.float32), np.empty((0, 1, 2), np.float32)
         return found, cv2.perspectiveTransform(found, np.linalg.inv(move)).astype(np.float32)
@@ -133,10 +140,10 @@ def follow(gray, start, quad, surroundings, fps):
         back, ok2, _ = cv2.calcOpticalFlowPyrLK(b, a, there, None, **look)
         return there, (ok.ravel() > 0) & (ok2.ravel() > 0) & (np.abs(back - found).max((1, 2)) < 1)
 
-    def settle(i, move):
+    def settle(frame, move):
         """Compare directly with the marked frame, so that small errors do not add up along the way."""
-        straight = cv2.warpPerspective(gray[i], move, gray[i].shape[::-1], flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
-        there, good = matched(gray[start], straight, first)
+        straight = cv2.warpPerspective(frame, move, frame.shape[::-1], flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+        there, good = matched(reference, straight, first)
         if good.sum() < 2 * FEWEST:
             return move
         nudge, agree = cv2.findHomography(first[good], there[good], cv2.RANSAC, 1.5)
@@ -148,17 +155,20 @@ def follow(gray, start, quad, surroundings, fps):
         shift = np.abs(cv2.perspectiveTransform(quad[None], nudge)[0] - quad).max()
         return move @ nudge if shift < 0.05 * np.sqrt(area) else move
 
-    moves = [None] * len(gray)
+    reference = read(start)
+    moves = [None] * count
     moves[start] = np.eye(3)
     area = cv2.contourArea(quad)
-    first, _ = points(start, moves[start])
-    for step, end in ((1, len(gray)), (-1, -1)):
-        here, marked = points(start, moves[start])
+    first, origin = points(reference, moves[start])
+    for step, end in ((1, count), (-1, -1)):
+        previous = reference
+        here, marked = first, origin
         enough = max(FEWEST, len(here) // 2)
         for i in range(start + step, end, step):
+            frame = read(i)
             move = None
             if len(here) >= FEWEST:
-                there, good = matched(gray[i - step], gray[i], here)
+                there, good = matched(previous, frame, here)
                 there, marked = there[good], marked[good]
                 if len(there) >= FEWEST:
                     move, agree = cv2.findHomography(marked, there, cv2.RANSAC, 2.5)
@@ -169,12 +179,13 @@ def follow(gray, start, quad, surroundings, fps):
                     move = None
             if move is None:
                 raise Lost(f"lost the surface at {i / fps:.2f} s")
-            moves[i] = move = settle(i, move)
+            moves[i] = move = settle(frame, move)
+            previous = frame
             here = there[agree.ravel() > 0]
             marked = cv2.perspectiveTransform(here, np.linalg.inv(move)).astype(np.float32)
             if len(here) < enough:
-                more, origin = points(i, move)
-                here, marked = np.concatenate([here, more]), np.concatenate([marked, origin])
+                more, extra = points(frame, move)
+                here, marked = np.concatenate([here, more]), np.concatenate([marked, extra])
     return moves
 
 
@@ -302,12 +313,12 @@ def replace(path, art_path, settings, out_dir):
         start = round(settings["at"] * clip.fps)
         if start >= count:
             raise ValueError(f"the corners are marked at {settings['at']} s but the video ends at {count / clip.fps:.2f} s")
-        gray = np.memmap(grays, np.uint8, "r", shape=(count, small[1], small[0]))
         grow = np.diag([small[0] / clip.size[0], small[1] / clip.size[1], 1.0])
-        try:
-            moves = follow(gray, start, np.float32(marked * [grow[0, 0], grow[1, 1]]), settings["surroundings"], clip.fps)
-        finally:
-            del gray
+        # A traceback can retain frames after tracking fails. Read independent
+        # bytes so Windows can remove the file as soon as this block exits.
+        with open(grays, "rb") as frames:
+            scaled = np.float32(marked * [grow[0, 0], grow[1, 1]])
+            moves = follow(frames, (count, small[1], small[0]), start, scaled, settings["surroundings"], clip.fps)
         quads = [cv2.perspectiveTransform(marked[None], np.linalg.inv(grow) @ move @ grow)[0].astype(np.float32) for move in moves]
 
         sides = np.linalg.norm(marked - np.roll(marked, -1, 0), axis=1)
