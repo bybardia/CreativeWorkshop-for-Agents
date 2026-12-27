@@ -118,7 +118,10 @@ def _wav_codec(codec, line):
 
 
 def _fullest_wav(infos):
-    return max((info["wav_codec"] for info in infos), key=WAV_CODECS.index)
+    """The WAV samples that hold every one of these sounds. A 32-bit float has the headroom but not the
+    digits of a 32-bit integer, so the two together need a 64-bit float."""
+    codecs = {info["wav_codec"] for info in infos}
+    return "pcm_f64le" if {"pcm_s32le", "pcm_f32le"} <= codecs else max(codecs, key=WAV_CODECS.index)
 
 
 def _probe(path, *, exclude_cover_art=False):
@@ -521,7 +524,7 @@ def audio_master_normalize(inp, s, out_dir):
 def audio_mix_volume(inp, s, out_dir):
     gain = float(s.get("gain_db", 3.0))
     pan = float(s.get("pan", 0.0))
-    parts = [f"volume={gain}dB"]
+    parts = [f"volume={gain}dB:precision=double"]
     if pan != 0.0:
         parts.append(f"stereotools=balance_out={pan:.3f}")
     return {"audio": _audio_filter(inp, ",".join(parts), out_dir)}
@@ -2017,6 +2020,9 @@ def audio_edit_concat(inp, s, out_dir):
         args += ["-i", c]
     infos = [_probe(c) for c in clips]
     rate, sound = _common_sound(infos)
+    wav = _fullest_wav(infos)
+    if wav == "pcm_f64le":      # left alone, FFmpeg joins integers and floats as 32-bit floats
+        sound += ",aformat=sample_fmts=dblp"
     filters = [f"[{idx}:a]{sound}[s{idx}]" for idx in range(len(clips))]
     if xfade > 0.0 and len(clips) >= 2:
         samples = max(1, round(xfade * rate))
@@ -2035,7 +2041,7 @@ def audio_edit_concat(inp, s, out_dir):
         labels = "".join(f"[s{i}]" for i in range(len(clips)))
         filters.append(f"{labels}concat=n={len(clips)}:v=0:a=1[aout]")
     out = os.path.join(out_dir, "concat.wav")
-    args += ["-filter_complex", ";".join(filters), "-map", "[aout]", "-c:a", _fullest_wav(infos), out]
+    args += ["-filter_complex", ";".join(filters), "-map", "[aout]", "-c:a", wav, out]
     _run(args)
     return {"audio": _audio_out(out, "wav")}
 
@@ -2052,11 +2058,11 @@ def audio_mix_tracks(inp, s, out_dir):
     for t in tracks:
         args += ["-i", t]
     infos = [_probe(t) for t in tracks]
-    sound = _common_sound(infos)[1]
+    sound = _common_sound(infos)[1] + ",aformat=sample_fmts=dblp"      # 32-bit floats would round 32-bit integers
     filters = [f"[0:a]{sound}[a0]"]
     labels = ["[a0]"]
     for idx in range(1, len(tracks)):
-        chain = [sound, f"volume={vol:.3f}"]
+        chain = [sound, f"volume={vol:.3f}:precision=double"]
         if delay_ms > 0:
             chain.append(f"adelay={delay_ms}:all=1")
         filters.append(f"[{idx}:a]{','.join(chain)}[a{idx}]")
@@ -2078,8 +2084,8 @@ def audio_mix_duck(inp, s, out_dir, music, *, original_volume=1.0):
     def even_out(info):
         # Preserve speaker positions. When mixing mono and stereo, keep the mono level unchanged.
         if stereo and info["channels"] == 1:
-            return f"aresample={rate},aformat=sample_fmts=fltp,pan=stereo|c0=c0|c1=c0"
-        return f"{common},aformat=sample_fmts=fltp"
+            return f"aresample={rate},aformat=sample_fmts=dblp,pan=stereo|c0=c0|c1=c0"
+        return f"{common},aformat=sample_fmts=dblp"
 
     # Loudness ignores the pauses, so a quiet recording ducks the music as much as a loud one.
     found = re.findall(r"I:\s*(-?[\d.]+) LUFS", _run(["-i", inp, "-map", "0:a:0", "-af", "apad=pad_dur=0.5,ebur128",
@@ -2097,9 +2103,9 @@ def audio_mix_duck(inp, s, out_dir, music, *, original_volume=1.0):
     # Match the compressor's input blocks so its last music samples cannot be dropped at EOF.
     block = "asetnsamples=n=1024:p=0"
     # Adjust the original independently of the signal that triggers ducking.
-    voice = "[voice]" if original_volume == 1 else f"[dry];[dry]volume={original_volume:.5f}[voice]"
+    voice = "[voice]" if original_volume == 1 else f"[dry];[dry]volume={original_volume:.5f}:precision=double[voice]"
     graph = (f"[0:a:0]{even_out(voice_info)},asplit[words]{voice};[words]{key},{block}[key];"
-             f"[1:a:0]{even_out(music_info)},volume={float(s.get('music_volume', 1.0)):.4f},{block}[bed];"
+             f"[1:a:0]{even_out(music_info)},volume={float(s.get('music_volume', 1.0)):.4f}:precision=double,{block}[bed];"
              f"[bed][key]sidechaincompress=threshold=0.001:ratio=20:attack=20:release={release:.1f}:mix={1 - keep:.5f}[under];"
              f"[voice][under]amix=inputs=2:duration={ends}:normalize=0,alimiter=limit=0.98:level=0:latency=1[aout]")
     out = os.path.join(out_dir, "ducked.wav")

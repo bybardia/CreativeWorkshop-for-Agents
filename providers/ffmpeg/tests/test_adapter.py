@@ -1199,13 +1199,41 @@ class FFmpegAdapterTests(unittest.TestCase):
                  "audio.restore.dehum", "audio.restore.denoise"]
         for codec in ("pcm_s16le", "pcm_s24le", "pcm_f32le"):
             source = self.recording(f"stored-{codec}.wav", "0.2*sin(2*PI*440*t)", codec)
-            for name in names:
+            # one adapter for all of them: starting it again for each would take most of the time
+            results = self.call(*({"method": "invoke", "params": {
+                "capability": f"{name}@1", "settings": extra.get(name, {}), "output_dir": tempfile.mkdtemp(dir=self.tmp),
+                "inputs": {"audio": {"path": source, "format": "wav"}}}} for name in names))
+            for name, res in zip(names, results, strict=True):
                 with self.subTest(utility=name, codec=codec):
-                    res = self.invoke(f"{name}@1", "audio", source, extra.get(name, {}))
                     kept, samples = self.stored(res["result"]["outputs"]["audio"]["path"])
                     self.assertEqual(kept, codec)
                     # detail that 16 bits cannot hold shows that no filter rounded it away on the way
                     self.assertEqual(any((v * 32768) % 1 for v in samples), codec != "pcm_s16le")
+
+    def test_joining_and_mixing_keep_every_digit_of_a_32_bit_integer(self):
+        def constant(name, codec, value):
+            path = os.path.join(self.tmp, name)
+            form = {"pcm_s32le": "i", "pcm_f32le": "f"}[codec]
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", codec[4:], "-ar", "48000", "-ac", "1", "-i", "-",
+                            "-c:a", codec, path], input=array.array(form, [value] * 4800).tobytes(), check=True)
+            return path
+        exact = 1073741825 / 2 ** 31        # just above a half, which a 32-bit float rounds to a half
+        whole, silent = constant("whole.wav", "pcm_s32le", 1073741825), constant("silent.wav", "pcm_s32le", 0)
+        loud = constant("over.wav", "pcm_f32le", 1.25)
+        for capability, first, settings, expected in (
+            ("audio.edit.concat", whole, {"extra_audio": loud}, ("pcm_f64le", exact, 1.25)),
+            ("audio.mix.tracks", whole, {"extra_audio": silent}, ("pcm_s32le", exact, exact)),
+            ("audio.mix.tracks", silent, {"extra_audio": whole, "mix_volume": 1}, ("pcm_s32le", exact, exact)),
+            ("audio.mix.volume", whole, {"gain_db": 0}, ("pcm_s32le", exact, exact)),
+        ):
+            with self.subTest(capability=capability, first=first):
+                res = self.invoke(f"{capability}@1", "audio", first, settings)
+                kept, samples = self.stored(res["result"]["outputs"]["audio"]["path"])
+                self.assertEqual((kept, samples[0], max(samples)), expected)
+        res = self.invoke("audio.mix.duck@1", "audio", whole, {"music_volume": 0},
+                          extra_inputs={"music": {"path": silent, "format": "wav"}})
+        kept, samples = self.stored(res["result"]["outputs"]["audio"]["path"])
+        self.assertEqual((kept, samples[0]), ("pcm_s32le", exact))
 
     def test_a_trim_changes_no_sample_of_a_24_bit_or_float_recording(self):
         for source, codec in (("0.0001*sin(2*PI*440*t)", "pcm_s24le"), ("0.0001*sin(2*PI*440*t)", "pcm_s32le"),
