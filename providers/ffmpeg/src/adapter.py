@@ -101,6 +101,26 @@ def _channel_layout(label):
     return 0, None
 
 
+WAV_CODECS = ("pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_f64le")      # least to most precise
+
+
+def _wav_codec(codec, line):
+    """The WAV samples that hold everything this sound stores. Compressed formats such as MP3 decode to
+    floating point whatever was recorded, so only sound that is stored that way needs it back."""
+    sample = re.search(r",\s*(s32|flt|dbl)p?(?:\s*\((\d+) bit\))?\s*(?:,|\(|$)", line)
+    if not sample:
+        return "pcm_s16le"
+    if sample[1] == "s32":
+        return "pcm_s24le" if int(sample[2] or 32) <= 24 else "pcm_s32le"
+    if not codec.startswith("pcm_f") and codec != "wavpack":
+        return "pcm_s16le"
+    return "pcm_f64le" if sample[1] == "dbl" else "pcm_f32le"
+
+
+def _fullest_wav(infos):
+    return max((info["wav_codec"] for info in infos), key=WAV_CODECS.index)
+
+
 def _probe(path, *, exclude_cover_art=False):
     """Extract duration, resolution, sample rate, and stream presence via `ffmpeg -i`."""
     proc = subprocess.run([FFMPEG, "-hide_banner", "-i", path], capture_output=True, text=True,
@@ -110,7 +130,7 @@ def _probe(path, *, exclude_cover_art=False):
         text = "\n".join(line for line in text.splitlines() if "(attached pic)" not in line)
     info = {"duration": 0.0, "width": 0, "height": 0, "sample_rate": 44100, "has_video": False, "has_audio": False,
             "fps": 0.0, "tick_rate": 0.0, "video_codec": None, "pixels": None, "audio_codec": None, "channels": 0, "hdr": False,
-            "alpha": False, "pixel_aspect": 1.0}
+            "wav_codec": "pcm_s16le", "alpha": False, "pixel_aspect": 1.0}
     m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
     if m:
         info["duration"] = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
@@ -143,6 +163,7 @@ def _probe(path, *, exclude_cover_art=False):
         info["sample_rate"] = int(am.group(1))
         line = text[am.start():].split("\n", 1)[0]
         info["audio_codec"] = re.search(r"Audio:\s*(\w+)", line).group(1)
+        info["wav_codec"] = _wav_codec(info["audio_codec"], line)
         layout = re.search(r"Hz,\s*([^,]+)", line)
         layout = layout.group(1).strip() if layout else "stereo"
         info["channels"], info["channel_layout"] = _channel_layout(layout)
@@ -227,7 +248,7 @@ def _video_out(path, fmt="mp4"):
 
 def _audio_filter(inp, af, out_dir, name="audio"):
     out = os.path.join(out_dir, f"{name}.wav")
-    _run(["-i", inp, "-vn", "-af", af, "-c:a", "pcm_s16le", out])
+    _run(["-i", inp, "-vn", "-af", af, "-c:a", _probe(inp)["wav_codec"], out])
     return _audio_out(out, "wav")
 
 
@@ -359,7 +380,7 @@ def audio_edit_trim(inp, s, out_dir):
     args = ["-i", inp, "-vn", "-ss", str(start)]
     if end > start:
         args += ["-to", str(end)]
-    args += ["-c:a", "pcm_s16le", out]
+    args += ["-c:a", _probe(inp)["wav_codec"], out]
     _run(args)
     return {"audio": _audio_out(out, "wav")}
 
@@ -409,7 +430,7 @@ def audio_effects_reverb(inp, s, out_dir):
 def audio_format_channels(inp, s, out_dir):
     ch = int(s.get("channels", 1))
     out = os.path.join(out_dir, "audio.wav")
-    _run(["-i", inp, "-vn", "-ac", str(ch), "-c:a", "pcm_s16le", out])
+    _run(["-i", inp, "-vn", "-ac", str(ch), "-c:a", _probe(inp)["wav_codec"], out])
     return {"audio": _audio_out(out, "wav")}
 
 
@@ -421,6 +442,11 @@ AUDIO_CODECS = {
     "opus": ("libopus", True),
     "m4a": ("aac", True),
 }
+
+
+def _audio_codec(fmt, inp):
+    codec, lossy = AUDIO_CODECS[fmt]
+    return (_probe(inp)["wav_codec"] if fmt == "wav" else codec), lossy
 
 
 def _encode_lossy(args, codec, bitrate, out):
@@ -436,7 +462,7 @@ def _encode_lossy(args, codec, bitrate, out):
 def audio_format_convert(inp, s, out_dir):
     fmt = s.get("format", "mp3")
     bitrate = str(s.get("bitrate", "192k"))
-    codec, lossy = AUDIO_CODECS[fmt]
+    codec, lossy = _audio_codec(fmt, inp)
     out = os.path.join(out_dir, f"audio.{fmt}")
     args = ["-i", inp, "-vn", "-c:a", codec]
     if lossy:
@@ -764,7 +790,7 @@ def video_audio_extract(inp, s, out_dir):
         raise Stop("video.no-sound", "this video has no sound, so there is nothing to hear or caption",
                    "add sound with video.audio.replace, or use video.social.vertical-reel, which needs none")
     fmt = s.get("format", "wav")
-    codec, lossy = AUDIO_CODECS[fmt]
+    codec, lossy = _audio_codec(fmt, inp)
     out = os.path.join(out_dir, f"audio.{fmt}")
     args = ["-i", inp, "-vn", "-c:a", codec]
     if lossy:
@@ -1292,7 +1318,7 @@ def _ff_escape(text):
 def audio_edit_split(inp, s, out_dir):
     seg = max(0.25, float(s.get("segment_seconds", 1.0)))
     fmt = str(s.get("format", "wav")).lower()
-    codec, lossy = AUDIO_CODECS[fmt]
+    codec, lossy = _audio_codec(fmt, inp)
     stage = tempfile.mkdtemp(dir=out_dir)
     try:
         pattern = os.path.join(stage, f"part_%04d.{fmt}")
@@ -1989,7 +2015,8 @@ def audio_edit_concat(inp, s, out_dir):
     args = []
     for c in clips:
         args += ["-i", c]
-    rate, sound = _common_sound([_probe(c) for c in clips])
+    infos = [_probe(c) for c in clips]
+    rate, sound = _common_sound(infos)
     filters = [f"[{idx}:a]{sound}[s{idx}]" for idx in range(len(clips))]
     if xfade > 0.0 and len(clips) >= 2:
         samples = max(1, round(xfade * rate))
@@ -2008,7 +2035,7 @@ def audio_edit_concat(inp, s, out_dir):
         labels = "".join(f"[s{i}]" for i in range(len(clips)))
         filters.append(f"{labels}concat=n={len(clips)}:v=0:a=1[aout]")
     out = os.path.join(out_dir, "concat.wav")
-    args += ["-filter_complex", ";".join(filters), "-map", "[aout]", "-c:a", "pcm_s16le", out]
+    args += ["-filter_complex", ";".join(filters), "-map", "[aout]", "-c:a", _fullest_wav(infos), out]
     _run(args)
     return {"audio": _audio_out(out, "wav")}
 
@@ -2024,7 +2051,8 @@ def audio_mix_tracks(inp, s, out_dir):
     args = []
     for t in tracks:
         args += ["-i", t]
-    sound = _common_sound([_probe(t) for t in tracks])[1]
+    infos = [_probe(t) for t in tracks]
+    sound = _common_sound(infos)[1]
     filters = [f"[0:a]{sound}[a0]"]
     labels = ["[a0]"]
     for idx in range(1, len(tracks)):
@@ -2035,7 +2063,7 @@ def audio_mix_tracks(inp, s, out_dir):
         labels.append(f"[a{idx}]")
     filters.append(f"{''.join(labels)}amix=inputs={len(tracks)}:duration=longest:normalize=0[aout]")
     out = os.path.join(out_dir, "mixed.wav")
-    args += ["-filter_complex", ";".join(filters), "-map", "[aout]", "-c:a", "pcm_s16le", out]
+    args += ["-filter_complex", ";".join(filters), "-map", "[aout]", "-c:a", _fullest_wav(infos), out]
     _run(args)
     return {"audio": _audio_out(out, "wav")}
 
@@ -2075,7 +2103,8 @@ def audio_mix_duck(inp, s, out_dir, music, *, original_volume=1.0):
              f"[bed][key]sidechaincompress=threshold=0.001:ratio=20:attack=20:release={release:.1f}:mix={1 - keep:.5f}[under];"
              f"[voice][under]amix=inputs=2:duration={ends}:normalize=0,alimiter=limit=0.98:level=0:latency=1[aout]")
     out = os.path.join(out_dir, "ducked.wav")
-    _run(["-i", inp, "-i", music, "-filter_complex", graph, "-map", "[aout]", "-c:a", "pcm_s16le", out])
+    _run(["-i", inp, "-i", music, "-filter_complex", graph, "-map", "[aout]",
+          "-c:a", _fullest_wav([voice_info, music_info]), out])
     return {"audio": _audio_out(out, "wav")}
 
 
@@ -2105,8 +2134,8 @@ def video_audio_mix_in(inp, s, out_dir, audio):
         voice = os.path.join(work, "voice.wav")
         # Bound silence even when a malformed track has no final video timestamp.
         _run(["-i", os.path.abspath(inp), "-map", "0:V:0", "-map", "0:a:0", "-c:v", "copy",
-              "-af", f"aresample=async=1:first_pts=0,apad=whole_dur={duration + 1:.3f},asetnsamples=n=128", "-c:a", "pcm_s16le",
-              "-shortest", "-f", "tee", "[select=v:f=null]-|[select=a:f=wav]voice.wav"], cwd=work)
+              "-af", f"aresample=async=1:first_pts=0,apad=whole_dur={duration + 1:.3f},asetnsamples=n=128",
+              "-c:a", info["wav_codec"], "-shortest", "-f", "tee", "[select=v:f=null]-|[select=a:f=wav]voice.wav"], cwd=work)
         # Do not normalize minutes of unused music for a short clip.
         music = audio_edit_trim(audio, {"start": 0, "end": _probe(voice)["duration"]},
                                 step_dir("music"))["audio"]["path"]
