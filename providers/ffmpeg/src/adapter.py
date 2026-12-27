@@ -1725,8 +1725,12 @@ def video_composite_stack(inp, s, out_dir):
     w = max(2, (_shown_width(info) or 320) // 2 * 2)
     h = max(2, (info["height"] or 240) // 2 * 2)
     stack_op = "vstack" if layout == "vertical" else "hstack"
-    fc = (f"[0:v]{_sdr(info)}scale={w}:{h},setsar=1[v0];"
-          f"[1:v]{_sdr(_probe(second))}scale={w}:{h},setsar=1[v1];"
+    other = _probe(second)
+    # Both cells use the first clip's display size. Fit each picture without stretching it.
+    fit = (f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+           f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1")
+    fc = (f"[0:v]{_sdr(info)}{_square(info)}{fit}[v0];"
+          f"[1:v]{_sdr(other)}{_square(other)}{fit}[v1];"
           f"[v0][v1]{stack_op}=inputs=2:shortest=1[v]")
     out = os.path.join(out_dir, "stacked.mp4")
     args = ["-i", inp, "-i", second, "-filter_complex", fc, "-map", "[v]"]
