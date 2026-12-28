@@ -197,7 +197,7 @@ Every utility here exists because these people and projects built it first. Than
 <a href="https://github.com/facelessuser"><img src="https://github.com/facelessuser.png?size=52" width="26" height="26" alt="facelessuser" title="facelessuser: coloraide · powers 8 utilities"></a>
 <a href="https://github.com/FFmpeg"><img src="https://github.com/FFmpeg.png?size=52" width="26" height="26" alt="FFmpeg" title="FFmpeg: FFmpeg · powers 88 utilities"></a>
 <a href="https://github.com/fgnt"><img src="https://github.com/fgnt.png?size=52" width="26" height="26" alt="fgnt" title="fgnt: nara_wpe · powers 1 utility"></a>
-<a href="https://github.com/fonttools"><img src="https://github.com/fonttools.png?size=52" width="26" height="26" alt="fonttools" title="fonttools: fontspector, fonttools, skia-pathops, skia-pathops · powers 22 utilities"></a>
+<a href="https://github.com/fonttools"><img src="https://github.com/fonttools.png?size=52" width="26" height="26" alt="fonttools" title="fonttools: fontspector, fonttools, skia-pathops, skia-pathops · powers 24 utilities"></a>
 <a href="https://github.com/h2non"><img src="https://github.com/h2non.png?size=52" width="26" height="26" alt="h2non" title="h2non: filetype.py · powers 2 utilities"></a>
 <a href="https://github.com/harfbuzz"><img src="https://github.com/harfbuzz.png?size=52" width="26" height="26" alt="harfbuzz" title="harfbuzz: harfbuzz · powers 3 utilities"></a>
 <a href="https://github.com/heuer"><img src="https://github.com/heuer.png?size=52" width="26" height="26" alt="heuer" title="heuer: segno · powers 1 utility"></a>
@@ -211,7 +211,7 @@ Every utility here exists because these people and projects built it first. Than
 <a href="https://github.com/laggykiller"><img src="https://github.com/laggykiller.png?size=52" width="26" height="26" alt="laggykiller" title="laggykiller: thorvg-python · powers 1 utility"></a>
 <a href="https://github.com/letmaik"><img src="https://github.com/letmaik.png?size=52" width="26" height="26" alt="letmaik" title="letmaik: rawpy · powers 1 utility"></a>
 <a href="https://github.com/librosa"><img src="https://github.com/librosa.png?size=52" width="26" height="26" alt="librosa" title="librosa: librosa · powers 5 utilities"></a>
-<a href="https://github.com/linebender"><img src="https://github.com/linebender.png?size=52" width="26" height="26" alt="linebender" title="linebender: resvg, resvg, resvg · powers 14 utilities"></a>
+<a href="https://github.com/linebender"><img src="https://github.com/linebender.png?size=52" width="26" height="26" alt="linebender" title="linebender: resvg, resvg, resvg · powers 15 utilities"></a>
 <a href="https://github.com/Lymphatus"><img src="https://github.com/Lymphatus.png?size=52" width="26" height="26" alt="Lymphatus" title="Lymphatus: caesium-clt · powers 3 utilities"></a>
 <a href="https://github.com/MangoLion"><img src="https://github.com/MangoLion.png?size=52" width="26" height="26" alt="MangoLion" title="MangoLion: stretchystudio · powers 1 utility"></a>
 <a href="https://github.com/MatthiasValvekens"><img src="https://github.com/MatthiasValvekens.png?size=52" width="26" height="26" alt="MatthiasValvekens" title="MatthiasValvekens: pyHanko · powers 2 utilities"></a>

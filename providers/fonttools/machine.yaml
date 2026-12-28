@@ -1,7 +1,7 @@
 machine: fonttools
 kind: provider
 implements: provider-protocol@1
-summary: Complete OpenType & web font toolkit for conversion, subsetting, inspection, renaming, SVG glyph export and icon fonts.
+summary: Complete OpenType & web font toolkit for conversion, subsetting, inspection, renaming, merging, SVG glyph export and icon fonts.
 
 upstream:
   repo: https://github.com/fonttools/fonttools
@@ -61,10 +61,11 @@ bindings:
   - font.inspect.coverage@1
   - font.inspect.metadata@1
   - font.instance.static@1
+  - font.merge.combine@1
   - font.subset.characters@1
   - vector.convert.icon-font@1
 
-version: 0.3.0
+version: 0.4.0
 status: experimental
 license: Apache-2.0
 maintainers: []

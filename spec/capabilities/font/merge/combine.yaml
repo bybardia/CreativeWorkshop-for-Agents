@@ -1,0 +1,16 @@
+capability: font.merge.combine
+version: 1.0.0
+title: Merge two fonts into one
+summary: Merge two fonts into one file, such as a Latin font and a Japanese one. The first keeps its characters and the second adds the ones it lacks, at a matching size and weight.
+inputs:
+  font:  { type: Font, primary: true, description: "the main font; it keeps its characters, its style and its spacing" }
+  added: { type: Font, description: "the font to add; only characters the main font lacks are taken from it" }
+outputs:
+  font: { type: Font, primary: true }
+settings:
+  name:        { type: string, default: "", description: "family name of the new font; empty joins the names of both" }
+  replace:     { type: string, default: "", description: "characters to take from the added font even though the main font has them: type them, or give codes such as U+2018-201D" }
+  scale:       { type: number, minimum: 25, maximum: 400, default: 100, description: "size of the added characters in percent, to match how large both fonts look" }
+  weight:      { type: integer, minimum: 0, maximum: 1000, default: 0, description: "weight to use from variable fonts, such as 700 for bold; 0 keeps the main font's own and matches the added font to it" }
+  line_height: { type: string, enum: [tallest, first], default: tallest, description: "tallest makes room for the letters of both fonts; first keeps the line height of the main font" }
+deterministic: true

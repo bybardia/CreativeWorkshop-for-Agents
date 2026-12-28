@@ -1,4 +1,4 @@
-"""fontTools provider: speaks provider-protocol@1 for font conversion, subsetting, inspection, SVG export and icon fonts."""
+"""fontTools provider: speaks provider-protocol@1 for font conversion, subsetting, inspection, SVG export, merging and icon fonts."""
 import io
 import json
 import os
@@ -18,6 +18,7 @@ from fontTools.ttLib import TTCollection, TTFont
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
 import icon_font  # noqa: E402
+import merge_fonts  # noqa: E402
 
 PROVIDER = "fonttools"
 
@@ -288,79 +289,79 @@ def subset_characters(inp, s, out_dir):
                                "bytes": os.path.getsize(out)}}}
 
 
+def _redraw(font, target, tolerance):
+    """Draw every glyph again with the other kind of curves. Names, metrics and layout stay as they are."""
+    if target == "otf" and font.getGlyphOrder()[0] != ".notdef":
+        # CFF requires the first glyph to be named .notdef; reload without names to get it.
+        font["post"].formatType = 3.0
+        buf = io.BytesIO()
+        font.flavor = None
+        font.save(buf)
+        font = TTFont(buf, recalcTimestamp=font.recalcTimestamp)
+    gs = font.getGlyphSet()
+    order = font.getGlyphOrder()
+    upm = int(font["head"].unitsPerEm)
+    hmtx = font["hmtx"]
+    # Only the outline tables are replaced, so layout, naming and metrics survive.
+    fb = FontBuilder(font=font)
+
+    if target == "otf":
+        charstrings = {}
+        for gname in order:
+            t2 = T2CharStringPen(hmtx[gname][0], gs)
+            pen = Qu2CuPen(t2, max_err=tolerance, all_cubic=True)
+            gs[gname].draw(pen)
+            charstrings[gname] = t2.getCharString()
+        family = _name(font, 1) or "Font"
+        style = _name(font, 2) or "Regular"
+        ps_name = _postscript_name(family, style) or "Font-Regular"
+        for tag in ("glyf", "loca", "fpgm", "prep", "cvt ", "gasp", "hdmx", "LTSH", "VDMX", "DSIG"):
+            if tag in font:
+                del font[tag]
+        fb.isTTF = False
+        font.sfntVersion = "OTTO"
+        fb.setupCFF(psName=ps_name, fontInfo={"FullName": _cff_text(f"{family} {style}", ps_name),
+                                              "FontMatrix": [1 / upm, 0, 0, 1 / upm, 0, 0]},
+                    charStringsDict=charstrings, privateDict={})
+        fb.setupMaxp()
+    else:
+        glyf = {}
+        for gname in order:
+            tt = TTGlyphPen(gs)
+            pen = Cu2QuPen(tt, max_err=tolerance, reverse_direction=True)
+            gs[gname].draw(pen)
+            glyf[gname] = tt.glyph()
+        for tag in ("CFF ", "CFF2", "VORG", "DSIG"):
+            if tag in font:
+                del font[tag]
+        fb.isTTF = True
+        font.sfntVersion = "\x00\x01\x00\x00"
+        fb.setupGlyf(glyf)
+        for gname, glyph in font["glyf"].glyphs.items():
+            hmtx[gname] = (hmtx[gname][0], getattr(glyph, "xMin", 0))
+        fb.setupMaxp()
+        post = font["post"]
+        post.formatType, post.extraNames, post.mapping = 2.0, [], {}
+    return font
+
+
 def convert_outlines(inp, s, out_dir):
     target = str(s.get("target", "otf")).lower()
     tol = float(s.get("tolerance", 1.0))
     out = os.path.join(out_dir, f"outlines.{target}")
     with TTFont(inp, recalcTimestamp=False) as font:
         is_cff = "CFF " in font or "CFF2" in font
-        if (target == "otf" and is_cff) or (target == "ttf" and not is_cff):
-            font.flavor = None
-            font.save(out)
-            glyphs = len(font.getGlyphOrder())
-            return {"font": {"path": out, "format": target,
-                             "props": {"format": target, "glyphs": glyphs, "converted": False,
-                                       "bytes": os.path.getsize(out)}}}
-        if "fvar" in font:
-            from fontTools.varLib import instancer
-            instancer.instantiateVariableFont(font, {}, inplace=True, static=True)
-        if target == "otf" and font.getGlyphOrder()[0] != ".notdef":
-            # CFF requires the first glyph to be named .notdef; reload without names to get it.
-            font["post"].formatType = 3.0
-            buf = io.BytesIO()
-            font.flavor = None
-            font.save(buf)
-            font = TTFont(buf, recalcTimestamp=False)
-        gs = font.getGlyphSet()
-        order = font.getGlyphOrder()
-        upm = int(font["head"].unitsPerEm)
-        hmtx = font["hmtx"]
-        # Only the outline tables are replaced, so layout, naming and metrics survive.
-        fb = FontBuilder(font=font)
-
-        if target == "otf":
-            charstrings = {}
-            for gname in order:
-                t2 = T2CharStringPen(hmtx[gname][0], gs)
-                pen = Qu2CuPen(t2, max_err=tol, all_cubic=True)
-                gs[gname].draw(pen)
-                charstrings[gname] = t2.getCharString()
-            family = _name(font, 1) or "Font"
-            style = _name(font, 2) or "Regular"
-            ps_name = _postscript_name(family, style) or "Font-Regular"
-            for tag in ("glyf", "loca", "fpgm", "prep", "cvt ", "gasp", "hdmx", "LTSH", "VDMX", "DSIG"):
-                if tag in font:
-                    del font[tag]
-            fb.isTTF = False
-            font.sfntVersion = "OTTO"
-            fb.setupCFF(psName=ps_name, fontInfo={"FullName": _cff_text(f"{family} {style}", ps_name),
-                                                  "FontMatrix": [1 / upm, 0, 0, 1 / upm, 0, 0]},
-                        charStringsDict=charstrings, privateDict={})
-            fb.setupMaxp()
-        else:
-            glyf = {}
-            for gname in order:
-                tt = TTGlyphPen(gs)
-                pen = Cu2QuPen(tt, max_err=tol, reverse_direction=True)
-                gs[gname].draw(pen)
-                glyf[gname] = tt.glyph()
-            for tag in ("CFF ", "CFF2", "VORG", "DSIG"):
-                if tag in font:
-                    del font[tag]
-            fb.isTTF = True
-            font.sfntVersion = "\x00\x01\x00\x00"
-            fb.setupGlyf(glyf)
-            for gname, glyph in font["glyf"].glyphs.items():
-                hmtx[gname] = (hmtx[gname][0], getattr(glyph, "xMin", 0))
-            fb.setupMaxp()
-            post = font["post"]
-            post.formatType, post.extraNames, post.mapping = 2.0, [], {}
-
+        converted = is_cff if target == "ttf" else not is_cff
+        if converted:
+            if "fvar" in font:
+                from fontTools.varLib import instancer
+                instancer.instantiateVariableFont(font, {}, inplace=True, static=True)
+            font = _redraw(font, target, tol)
         font.flavor = None
         font.save(out)
-        glyphs = len(order)
+        glyphs = len(font.getGlyphOrder())
     return {"font": {"path": out, "format": target,
-                     "props": {"format": target, "glyphs": glyphs, "converted": True,
+                     "props": {"format": target, "glyphs": glyphs, "converted": converted,
                                "bytes": os.path.getsize(out)}}}
 
 
@@ -436,10 +437,17 @@ def convert_icon_font(inputs, s, out_dir):
     return icon_font.convert(inputs["icons"]["path"], (inputs.get("codes") or {}).get("path"), s, out_dir, _set_names)
 
 
+def merge_combine(inputs, s, out_dir):
+    return merge_fonts.merge(inputs["font"]["path"], inputs["added"]["path"], s, out_dir,
+                             _redraw, _set_names, _instance_style)
+
+
 def invoke(params):
     cap = params["capability"].split("@")[0]
     if cap == "vector.convert.icon-font":
         return {"outputs": convert_icon_font(params["inputs"], params.get("settings") or {}, params["output_dir"])}
+    if cap == "font.merge.combine":
+        return {"outputs": merge_combine(params["inputs"], params.get("settings") or {}, params["output_dir"])}
     if cap not in HANDLERS:
         raise LookupError(cap)
     _require_single(params["inputs"]["font"]["path"])
@@ -449,7 +457,7 @@ def invoke(params):
 
 def describe(_params):
     return {"provider": PROVIDER, "upstream_version": fontTools.__version__,
-            "bindings": [f"{k}@1" for k in [*HANDLERS, "vector.convert.icon-font"]]}
+            "bindings": [f"{k}@1" for k in [*HANDLERS, "font.merge.combine", "vector.convert.icon-font"]]}
 
 
 METHODS = {"describe": describe, "invoke": invoke}

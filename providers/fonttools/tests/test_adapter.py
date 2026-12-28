@@ -14,11 +14,14 @@ from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.areaPen import AreaPen
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
-from fontTools.ttLib import TTCollection, TTFont
+from fontTools.ttLib import TTCollection, TTFont, newTable
+from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
+from fontTools.ttLib.tables.TupleVariation import TupleVariation
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 FONT = os.path.join(ROOT, "conformance", "fixtures", "font", "sample.ttf")
+JAPANESE = os.path.join(ROOT, "conformance", "fixtures", "font", "japanese.otf")
 
 SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{}</svg>'
 SQUARE = SVG.format('<path d="M6 6h12v12H6z"/>')
@@ -509,6 +512,175 @@ class FontToolsTests(unittest.TestCase):
                 out = self.invoke(cap)["result"]["outputs"]["font"]["path"]
                 with TTFont(out) as font:
                     self.assertEqual(font["head"].modified, modified)
+
+    def merge(self, font=FONT, added=JAPANESE, **settings):
+        return self.call({"method": "invoke", "params": {
+            "capability": "font.merge.combine@1", "settings": settings, "output_dir": tempfile.mkdtemp(dir=self.tmp),
+            "inputs": {"font": {"path": font}, "added": {"path": added}}}})[0]
+
+    def merged(self, *fonts, **settings):
+        response = self.merge(*fonts, **settings)
+        self.assertIn("result", response, response.get("error"))
+        return response["result"]["outputs"]["font"]
+
+    def changed(self, name, change, source=FONT):
+        path = os.path.join(self.tmp, name)
+        with TTFont(source) as font:
+            change(font)
+            font.save(path)
+        return path
+
+    @staticmethod
+    def features(font, tag, script):
+        """The features text in this script uses, with the rules each one leads to."""
+        table = font[tag].table
+        system = next(r.Script.DefaultLangSys for r in table.ScriptList.ScriptRecord if r.ScriptTag == script)
+        records = [table.FeatureList.FeatureRecord[i] for i in system.FeatureIndex]
+        return {r.FeatureTag: [table.LookupList.Lookup[i] for i in r.Feature.LookupListIndex] for r in records}
+
+    def test_merge_adds_what_the_first_font_lacks(self):
+        result = self.merged(name="Studio Mix")
+        self.assertEqual((result["format"], result["props"]["characters_added"]), ("ttf", 7))
+        with TTFont(FONT) as first, TTFont(result["path"]) as font:
+            cmap, before = font.getBestCmap(), first.getBestCmap()
+            self.assertEqual(set(cmap), set(before) | {*map(ord, "\u4e00\u4e8c\u4e09\u53e3\u65e5\u5c71\u30fc")})
+            for code, name in before.items():       # the first font's own letters, "A" included, do not change
+                self.assertEqual(font["glyf"][cmap[code]].getCoordinates(font["glyf"])[0],
+                                 first["glyf"][name].getCoordinates(first["glyf"])[0])
+                self.assertEqual(font["hmtx"][cmap[code]], first["hmtx"][name])
+            sun = font["glyf"][cmap[0x65E5]]        # drawn on 2048 units, shown on 1000
+            self.assertEqual((sun.xMin, sun.yMin, sun.xMax, sun.yMax), (146, -49, 853, 732))
+            self.assertEqual(font["hmtx"][cmap[0x65E5]][0], 1000)
+            self.assertEqual((font["name"].getDebugName(1), font["name"].getDebugName(6)),
+                             ("Studio Mix", "StudioMix-Regular"))
+
+    def test_merge_gives_the_same_file_every_time(self):
+        files = []
+        for _ in range(2):
+            with open(self.merged()["path"], "rb") as f:
+                files.append(f.read())
+        self.assertEqual(files[0], files[1])
+        with TTFont(FONT) as first, TTFont(self.merged()["path"]) as font:
+            self.assertEqual(font["head"].modified, first["head"].modified)
+
+    def test_merge_works_with_postscript_outlines_first(self):
+        result = self.merged(JAPANESE, FONT)
+        self.assertEqual(result["format"], "otf")
+        with TTFont(result["path"]) as font:
+            cmap = font.getBestCmap()
+            pen = BoundsPen(font.getGlyphSet())
+            font.getGlyphSet()[cmap[ord("A")]].draw(pen)
+            self.assertEqual(pen.bounds, (300, 0, 1748, 1400))      # its own A, not the one of the added font
+            self.assertIn(ord("b"), cmap)
+            self.assertEqual(font["VORG"][cmap[0x65E5]], 1802)
+
+    def test_merge_can_replace_and_resize(self):
+        for replace in ("A", "U+0041", "U+0040-0041"):
+            with self.subTest(replace=replace):
+                result = self.merged(replace=replace, scale=50)
+                self.assertEqual(result["props"]["characters_replaced"], 1)
+                with TTFont(result["path"]) as font:
+                    self.assertEqual(font["hmtx"][font.getBestCmap()[ord("A")]][0], 500)
+                    self.assertEqual(font["head"].unitsPerEm, 1000)
+
+    def test_merge_keeps_kerning_when_the_other_font_knows_more_scripts(self):
+        def kern(font):
+            FontBuilder(font=font).addOpenTypeFeatures(
+                "languagesystem DFLT dflt; feature kern { pos A T -80; } kern;")
+
+        def latin_rules(font):
+            FontBuilder(font=font).addOpenTypeFeatures(
+                "languagesystem latn dflt; languagesystem latn TRK; feature kern { pos one two -40; } kern;",
+                tables=["GPOS"])
+
+        added = self.changed("added.otf", latin_rules, JAPANESE)
+        with TTFont(self.merged(self.changed("kern.ttf", kern), added)["path"]) as font:
+            cmap = font.getBestCmap()
+            for script in ("DFLT", "latn"):
+                pairs = {glyph for lookup in self.features(font, "GPOS", script)["kern"]
+                         for table in lookup.SubTable for glyph in table.Coverage.glyphs}
+                self.assertIn(cmap[ord("A")], pairs, script)
+            self.assertIn(cmap[0x4E00], pairs)
+            self.assertIn("vert", self.features(font, "GSUB", "kana"))
+
+    def test_merge_keeps_kerning_of_old_fonts(self):
+        def old_kerning(font):
+            table = KernTable_format_0(apple=False)
+            table.coverage, table.version, table.tupleIndex, table.kernTable = 1, 0, None, {("A", "T"): -80}
+            font["kern"] = newTable("kern")
+            font["kern"].version, font["kern"].kernTables = 0, [table]
+
+        with TTFont(self.merged(self.changed("old.ttf", old_kerning))["path"]) as font:
+            self.assertNotIn("kern", font)
+            pair = self.features(font, "GPOS", "DFLT")["kern"][0].SubTable[0]
+            self.assertEqual(pair.Coverage.glyphs, [font.getBestCmap()[ord("A")]])
+            self.assertEqual(pair.PairSet[0].PairValueRecord[0].Value1.XAdvance, -80)
+
+    def test_merge_gives_every_glyph_a_height_for_vertical_text(self):
+        with TTFont(self.merged()["path"]) as font:
+            self.assertEqual(set(font["vmtx"].metrics), set(font.getGlyphOrder()))
+            self.assertEqual(font["vmtx"][font.getBestCmap()[ord("A")]][0], 1000)
+
+    def test_merge_matches_the_weight_of_a_variable_font(self):
+        def variable(font):
+            builder = FontBuilder(font=font)
+            builder.setupNameTable({"familyName": "Demo", "styleName": "Regular"})
+            builder.setupFvar([("wght", 300, 400, 800, "Weight")], [{"location": {"wght": 700}, "stylename": "Bold"}])
+            builder.setupGvar({name: [TupleVariation({"wght": (0, 1, 1)}, [(100, 0)] * (
+                len(font["glyf"][name].getCoordinates(font["glyf"])[0]) + 4))] for name in font.getGlyphOrder()})
+
+        def only_a(font):
+            font["cmap"].tables = [t for t in font["cmap"].tables if t.isUnicode()]
+            for table in font["cmap"].tables:
+                table.cmap = {ord("A"): "A"}
+
+        demo = self.changed("demo.ttf", variable)
+        bold = self.changed("bold.ttf", lambda font: (only_a(font), setattr(font["OS/2"], "usWeightClass", 800)))
+        with TTFont(FONT) as plain, TTFont(self.merged(bold, demo)["path"]) as font:
+            self.assertNotIn("fvar", font)
+            name = font.getBestCmap()[ord("B")]
+            self.assertEqual(font["glyf"][name].xMin, plain["glyf"]["B"].xMin + 100)    # drawn at its boldest
+        result = self.merged(demo, weight=700)
+        self.assertEqual(result["props"]["style"], "Bold")
+        self.assertIn("differ in weight", result["props"]["warnings"][0])
+        self.assertIn("goes from 300 to 800", self.merge(demo, weight=900)["error"]["message"])
+        self.assertIn("needs a variable font", self.merge(weight=700)["error"]["message"])
+
+    def test_merge_line_height(self):
+        with TTFont(FONT) as first:
+            own = first["hhea"].ascent
+        for choice, ascent in (("first", own), ("tallest", max(own, 1160))):
+            with self.subTest(choice=choice), TTFont(self.merged(line_height=choice)["path"]) as font:
+                self.assertEqual(font["hhea"].ascent, ascent)
+
+    def test_merge_keeps_the_rights_of_both_fonts(self):
+        def rights(font):
+            font["name"].setName("Copyright A, with Reserved Font Name 'Demo'", 0, 3, 1, 0x409)
+            font["name"].setName("Licence A", 13, 3, 1, 0x409)
+
+        path = self.changed("rights.ttf", rights)
+        result = self.merged(path, name="Demo Mix")
+        self.assertIn("reserves the name 'Demo'", result["props"]["warnings"][0])
+        self.assertNotIn("warnings", self.merged(path, name="Studio Mix")["props"])
+        with TTFont(result["path"]) as font:
+            self.assertEqual(font["name"].getDebugName(13), "Licence A\nCC0 1.0 Universal")
+
+    def test_merge_refuses_what_it_cannot_do_well(self):
+        def colour(font):
+            font["SVG "] = newTable("SVG ")
+            font["SVG "].docList = []
+
+        collection = os.path.join(self.tmp, "both.ttc")
+        with TTFont(FONT) as font:
+            fonts = TTCollection()
+            fonts.fonts = [font, font]
+            fonts.save(collection)
+        for font, settings, message in ((FONT, {}, "nothing to add"), (collection, {}, "collection of several fonts"),
+                                        (self.changed("colour.ttf", colour), {}, "lose their colours"),
+                                        (JAPANESE, {"replace": "xy"}, "does not have these characters"),
+                                        (JAPANESE, {"replace": "U+0400-04FF"}, "none of the characters")):
+            with self.subTest(message=message):
+                self.assertIn(message, self.merge(FONT, font, **settings)["error"]["message"])
 
 
 if __name__ == "__main__":
