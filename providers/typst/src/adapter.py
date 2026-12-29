@@ -155,6 +155,12 @@ def flipbook(inp, s, out_dir):
     return leaves.write(inp, s, out_dir, UNDATED)
 
 
+def paper_box(inp, s, out_dir):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import paper_box as box
+    return box.write(inp, s, out_dir, UNDATED)
+
+
 def invoke(params):
     if params["capability"].split("@")[0] == "document.generate.photo-calendar":
         inputs = params["inputs"]
@@ -163,6 +169,8 @@ def invoke(params):
     cap = params["capability"].split("@")[0]
     if cap == "document.generate.flipbook":
         return {"outputs": flipbook(params["inputs"]["frames"]["path"], params.get("settings") or {}, params["output_dir"])}
+    if cap == "document.generate.paper-box":
+        return {"outputs": paper_box(params["inputs"]["image"]["path"], params.get("settings") or {}, params["output_dir"])}
     if cap not in HANDLERS:
         raise LookupError(cap)
     port = "text" if cap == "document.generate.typeset" else "data"
