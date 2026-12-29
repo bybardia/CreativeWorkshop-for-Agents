@@ -28,6 +28,7 @@ import color_scopes  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
 import shot_overlap  # noqa: E402
 import subtitle_sync  # noqa: E402
+import two_languages  # noqa: E402
 import sound_mix  # noqa: E402
 import package_stream as streams  # noqa: E402
 import sprite_sheet as sprites  # noqa: E402
@@ -3127,6 +3128,60 @@ def video_subtitle_sync(inp, s, out_dir, video=None):
     return {"subtitle": {"path": out, "format": fmt, "props": {"format": fmt}}}
 
 
+def _without_drawings(path, folder):
+    """A copy of an ASS file without its drawings, which are not words."""
+    copy = os.path.join(folder, "words.ass")
+    with open(copy, "w", encoding="utf-8", newline="\n") as f:
+        f.writelines(line + "\n" for line in _read_subtitles(path).split("\n") if not re.search(r"\\p[1-9]", line))
+    return copy
+
+
+def _plain_cues(path, out_dir):
+    """The captions of a file in any format, with no other marks than bold, italics and underlining."""
+    if _read_subtitles(path).strip() in ("", "WEBVTT"):
+        return []
+    with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+        source = _without_drawings(path, stage) if path.lower().endswith((".ass", ".ssa")) else path
+        cues = _parse_subtitles(video_subtitle_convert(source, {"format": "srt"}, stage)["subtitle"]["path"], keep_tags=True)
+    return [(start, end, words) for start, end, text in cues
+            if end > start and (words := " ".join(re.sub(r"<(?!/?[biu]>)/?[a-zA-Z][^>]*>", "", text).split()))]
+
+
+def _srt_time(seconds):
+    ms = round(seconds * 1000)
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def video_subtitle_combine_languages(inp, s, out_dir, second=None):
+    if not second:
+        raise ValueError("give the subtitles in the other language as 'second'")
+    mine, other = _plain_cues(inp, out_dir), _plain_cues(second, out_dir)
+    for path, cues in ((inp, mine), (second, other)):
+        if not cues:
+            raise ValueError(f"{os.path.basename(path)} contains no captions")
+    try:
+        cues, matched = two_languages.pair(mine, other)
+    except two_languages.Apart as exc:
+        raise Stop("subtitle.times-apart", str(exc), "check that both belong to the same cut of the video, and move them onto its "
+                   "sound with video.subtitle.sync first") from exc
+    if s.get("second_italic", False):
+        cues = [(start, end, words, found and f"<i>{re.sub('</?i>', '', found)}</i>") for start, end, words, found in cues]
+    turn = -1 if s.get("second_place", "below") == "above" else 1
+    fmt = str(s.get("format", "srt"))
+    with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+        both = os.path.join(stage, "both.srt")
+        with open(both, "w", encoding="utf-8", newline="\n") as f:
+            for n, (start, end, *languages) in enumerate(cues, 1):
+                f.write(f"{n}\n{_srt_time(start)} --> {_srt_time(end)}\n" + "\n".join(filter(None, languages[::turn])) + "\n\n")
+        out = os.path.join(out_dir, f"subtitles.{fmt}")
+        if fmt == "srt":
+            shutil.move(both, out)
+        else:
+            video_subtitle_convert(both, {"format": fmt}, out_dir)
+    return {"subtitle": {"path": out, "format": fmt, "props": {"format": fmt, "captions": len(cues), "matched": matched,
+                                                               "second_alone": len(cues) - len(mine)}}}
+
+
 def video_subtitle_burn_in(inp, s, out_dir, subtitle=None):
     sub_path = subtitle or str(s.get("subtitles_path") or "").strip()
     info = _probe(inp)
@@ -3138,10 +3193,7 @@ def video_subtitle_burn_in(inp, s, out_dir, subtitle=None):
         empty = _read_subtitles(sub_path).strip() in ("", "WEBVTT")
         with tempfile.TemporaryDirectory(dir=out_dir) as stage:
             if sub_path.lower().endswith((".ass", ".ssa")) and not empty:     # take its words; the look comes from the settings
-                plain, styled = os.path.join(stage, "plain.srt"), os.path.join(stage, "words.ass")
-                with open(styled, "w", encoding="utf-8", newline="\n") as f:      # without its drawings, which are not words
-                    f.writelines(line + "\n" for line in _read_subtitles(sub_path).split("\n")
-                                 if not re.search(r"\\p[1-9]", line))
+                plain, styled = os.path.join(stage, "plain.srt"), _without_drawings(sub_path, stage)
                 _run(["-i", styled, plain])
                 sub_path = plain
             cues = _parse_subtitles(sub_path, keep_tags=True)
@@ -4545,6 +4597,7 @@ HANDLERS = {
     "video.stabilize.deshake": ("video", video_stabilize_deshake),
     "video.subtitle.add-track": ("video", video_subtitle_add_track),
     "video.subtitle.burn-in": ("video", video_subtitle_burn_in),
+    "video.subtitle.combine-languages": ("subtitle", video_subtitle_combine_languages),
     "video.subtitle.convert": ("subtitle", video_subtitle_convert),
     "video.subtitle.sync": ("subtitle", video_subtitle_sync),
     "video.timeline.apply-edit-blueprint": ("video", video_timeline_apply_edit_blueprint),
