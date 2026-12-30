@@ -34,11 +34,13 @@ bindings:
   - audio.analyze.silence@1
   - audio.analyze.spectrogram@1
   - audio.analyze.waveform@1
+  - audio.edit.bleep@1
   - audio.edit.concat@1
   - audio.edit.fade@1
   - audio.edit.pitch-shift@1
   - audio.edit.remove-silence@1
   - audio.edit.split@1
+  - audio.edit.split-pauses@1
   - audio.edit.tempo@1
   - audio.edit.trim@1
   - audio.effects.distort@1
