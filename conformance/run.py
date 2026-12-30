@@ -40,9 +40,11 @@ CAPABILITY_FIXTURES = {
     "video.restore.color-drift": os.path.join(ROOT, "conformance", "fixtures", "video", "color-drift.mkv"),
     "image.segment.sheet-panels": os.path.join(ROOT, "conformance", "fixtures", "image", "sheet-panels.png"),
     "design.chart.from-table": os.path.join(ROOT, "conformance", "fixtures", "data", "visitors.csv"),
+    "design.chart.map": os.path.join(ROOT, "conformance", "fixtures", "data", "countries.csv"),
     "design.diagram.from-text": os.path.join(ROOT, "conformance", "fixtures", "text", "diagram.txt"),
     "design.typeset.sheet-music": os.path.join(ROOT, "conformance", "fixtures", "text", "song.txt"),
     "design.code.qr-batch": os.path.join(ROOT, "conformance", "fixtures", "data", "forms.csv"),
+    "video.composite.twin-takes": os.path.join(ROOT, "conformance", "fixtures", "video", "twin-first.mp4"),
     "video.transform.flatten-360": os.path.join(ROOT, "conformance", "fixtures", "video", "room-360.mp4"),
     "video.restore.lock-background": os.path.join(ROOT, "conformance", "fixtures", "video", "background-wobble.mkv"),
     "video.composite.green-screen": os.path.join(ROOT, "conformance", "fixtures", "video", "green-screen.mp4"),
@@ -96,9 +98,11 @@ CAPABILITY_FIXTURES = {
 
 EXTRA_FIXTURES = {      # when a second input needs more than any file of its type
     "video.restore.lock-background": {"mask": os.path.join(ROOT, "conformance", "fixtures", "video", "background-mask.mkv")},
+    "font.inspect.compare": {"other": os.path.join(ROOT, "conformance", "fixtures", "font", "greek.ttf")},
     "document.generate.photo-calendar": {"events": os.path.join(ROOT, "conformance", "fixtures", "data", "dates.csv")},
     "video.timeline.chapters": {"chapters": os.path.join(ROOT, "conformance", "fixtures", "text", "chapters.txt")},
     "video.timeline.join-continuation": {"following": os.path.join(ROOT, "conformance", "fixtures", "video", "continuation-following.mp4")},
+    "video.composite.twin-takes": {"second": os.path.join(ROOT, "conformance", "fixtures", "video", "twin-second.mp4")},
     "font.merge.combine": {"other": os.path.join(ROOT, "conformance", "fixtures", "font", "greek.ttf")},
     "3d.uv.unwrap": {"painting": os.path.join(ROOT, "conformance", "fixtures", "image", "codes.png")},
     "image.composite.panorama": {"following": os.path.join(ROOT, "conformance", "fixtures", "image", "panorama-right.jpg")},

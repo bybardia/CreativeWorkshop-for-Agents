@@ -2884,6 +2884,97 @@ class ImagesToPdfTests(AdapterTestCase):
                 self.assertFalse(os.path.exists(os.path.join(self.tmp, "pictures.pdf")))
 
 
+class BlankPageTests(AdapterTestCase):
+    def cleaned(self, *draw, **settings):
+        """A PDF with one page per function, and the text and the list of what is left."""
+        path = os.path.join(self.tmp, "scan.pdf")
+        with fitz.open() as doc:
+            for number, paint in enumerate(draw, 1):
+                page = doc.new_page()
+                if paint:
+                    paint(page)
+            doc.set_toc([[1, f"Page {n}", n] for n in range(1, len(draw) + 1)])
+            doc.save(path)
+        reply = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.remove-blank-pages@1", "settings": settings,
+            "inputs": {"document": {"path": path}}, "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]
+        if "error" in reply:
+            return reply["error"]["message"]
+        out = reply["result"]["outputs"]["document"]
+        with fitz.open(out["path"]) as doc:
+            self.assertEqual(len(doc), out["props"]["pages"])
+            self.toc = doc.get_toc()
+        return out["props"]["removed_pages"]
+
+    @staticmethod
+    def text(words="Chapter one", size=12, color=(0, 0, 0)):
+        return lambda page: page.insert_text((200, 400), words, fontsize=size, color=color)
+
+    @staticmethod
+    def scan(paper=235, specks=0, ghost=0, shadow=False):
+        """An empty sheet as a scanner sees it."""
+        def paint(page):
+            import random
+            chance = random.Random(3)
+            image = Image.new("L", (1240, 1754), paper)
+            draw = ImageDraw.Draw(image)
+            if ghost:
+                for y in range(200, 1500, 40):
+                    for x in range(150, 1050, 24):
+                        draw.rectangle((x, y, x + 14, y + 18), fill=paper - ghost)
+            if shadow:
+                draw.rectangle((0, 0, 24, 1754), fill=30)
+            for _ in range(specks):
+                x, y = chance.randrange(1238), chance.randrange(1752)
+                draw.rectangle((x, y, x + 1, y + 1), fill=40)
+            data = io.BytesIO()
+            image.save(data, "PNG")
+            page.insert_image(page.rect, stream=data.getvalue())
+        return paint
+
+    def test_empty_pages_go_and_written_ones_stay(self):
+        self.assertEqual(self.cleaned(self.text(), None, self.text("7", 9), None), [2, 4])
+        self.assertEqual([title for _, title, page in self.toc if page > 0], ["Page 1", "Page 3"])
+        self.assertEqual(self.cleaned(self.text(), self.text("Two")), [])
+
+    def test_scanned_paper_that_is_not_clean_is_still_empty(self):
+        sheets = {"gray": self.scan(200), "specks": self.scan(specks=40), "other side": self.scan(ghost=28),
+                  "shadow": self.scan(shadow=True)}
+        for name, sheet in sheets.items():
+            with self.subTest(sheet=name):
+                self.assertEqual(self.cleaned(self.text(), sheet), [2])
+
+    def test_faint_dark_and_thin_content_stays(self):
+        pages = {"line": lambda page: page.draw_line((100, 300), (400, 300), width=0.5),
+                 "gray words": self.text("a short remark in gray", 11, (0.5, 0.5, 0.5)),
+                 "white on yellow paper": lambda page: (page.draw_rect(page.rect, fill=(0.9, 0.85, 0.6)),
+                                                        self.text("signed on Monday")(page)),
+                 "black": lambda page: page.draw_rect(page.rect, fill=(0, 0, 0)),
+                 "note": lambda page: page.add_text_annot((300, 300), "check this")}
+        for name, paint in pages.items():
+            with self.subTest(page=name):
+                self.assertEqual(self.cleaned(self.text(), paint, None), [3])
+
+    def test_no_tolerance_keeps_every_mark(self):
+        def at(place, words, color=(0, 0, 0)):
+            return lambda page: page.insert_text(place, words, fontsize=11, color=color)
+        pages = {"footer": at((75, 833), "Page 2 of 9"), "pale words": at((40, 400), "a pale remark", (0.9, 0.9, 0.9)),
+                 "yellow words": at((40, 400), "a yellow remark", (1, 1, 0.8)), "corner": at((580, 10), "x"),
+                 "hairline": lambda page: page.draw_line((2, 2), (2, 60), width=0.1, color=(0.8, 0.8, 0.8)),
+                 "speck": self.scan(paper=255, specks=1), "black": lambda page: page.draw_rect(page.rect, fill=(0, 0, 0))}
+        for name, paint in pages.items():
+            with self.subTest(page=name):
+                self.assertEqual(self.cleaned(self.text(), paint, None, tolerance=0), [3])
+        self.assertEqual(self.cleaned(self.text(), None, self.scan(255), self.scan(200), tolerance=0), [2, 3, 4])
+
+    def test_tolerance_pairs_and_nothing_left(self):
+        number = self.text("12", 9)
+        self.assertEqual(self.cleaned(self.text("Many words " * 4), number), [])
+        self.assertEqual(self.cleaned(self.text("Many words " * 4), number, tolerance=0.05), [2])
+        words = self.text()
+        self.assertEqual(self.cleaned(words, None, None, None, None, words, None, keep_pairs=True), [3, 4, 7])
+        self.assertIn("every page is empty", self.cleaned(None, None))
+
 class CrossStitchTests(AdapterTestCase):
     def stitch(self, image, **settings):
         path = os.path.join(self.tmp, "picture.png")

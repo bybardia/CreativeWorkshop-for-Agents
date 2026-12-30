@@ -299,6 +299,20 @@ def reduce_texture_shimmer(path, settings, out_dir):
         raise ProviderError("input.unsuitable", str(exc), "trim the video or use a smaller copy") from exc
 
 
+def twin_takes(path, settings, out_dir, second):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import surface
+    import twin_takes as takes
+
+    try:
+        return takes.combine(path, second, settings, out_dir)
+    except surface.DecodeError as exc:
+        raise ProviderError("input.unreadable", str(exc), "check both takes or export them again") from exc
+    except takes.Unsuitable as exc:
+        raise ProviderError("input.unsuitable", str(exc), exc.fix) from exc
+
+
 def brighten_faces(path, settings, out_dir):
     if os.path.dirname(__file__) not in sys.path:
         sys.path.insert(0, os.path.dirname(__file__))
@@ -324,6 +338,7 @@ HANDLERS = {"image.adjust.brighten-faces": ("image", brighten_faces),
             "video.analyze.track-faces": ("video", track_faces),
             "video.composite.replace-surface": ("video", replace_surface),
             "video.effects.motion-blur": ("video", add_motion_blur),
+            "video.composite.twin-takes": ("video", twin_takes),
             "video.generate.blocking": ("plan", preview),
             "video.restore.lock-background": ("video", lock_background),
             "video.restore.remove-object": ("video", remove_object),

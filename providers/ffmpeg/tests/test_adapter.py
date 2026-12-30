@@ -6300,5 +6300,8 @@ class BeforeAfterTests(VideoFixture):
             self.compare(self.film("a.mp4", "red"), self.clip("s.wav", "-f", "lavfi", "-i", "sine=d=1"), True)
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_time_slice import TimeSliceTests  # noqa: E402, F401
+
 if __name__ == "__main__":
     unittest.main()

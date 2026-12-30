@@ -36,6 +36,7 @@ bindings:
   - document.pdf.impose@1
   - document.pdf.mini-zine@1
   - document.pdf.interleave@1
+  - document.pdf.remove-blank-pages@1
   - document.pdf.bookmarks@1
   - document.pdf.split-bookmarks@1
   - document.pdf.table-of-contents@1
