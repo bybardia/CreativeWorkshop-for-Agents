@@ -22,10 +22,13 @@ class ProviderError(Exception):
 
 def _detector(size, confidence):
     import cv2
+    import numpy as np
     model = os.path.join(os.environ.get("CW_FILES_DIR") or os.path.join(sys.prefix, "files"), "yunet.onnx")
     if not os.path.isfile(model):
         raise ProviderError("provider.missing-model", "the face model is not downloaded yet", "run: bin/cw add opencv")
-    return cv2.FaceDetectorYN.create(model, "", size, confidence, 0.3, 200)
+    # OpenCV cannot open a Windows path with letters outside English, so give it the model instead of its path.
+    return cv2.FaceDetectorYN.create("onnx", np.fromfile(model, np.uint8), np.empty(0, np.uint8),
+                                     size, confidence, 0.3, 200)
 
 
 def look(path, rate, confidence):
@@ -197,6 +200,22 @@ def stitch_panorama(path, settings, out_dir, following):
                             "'kind'") from exc
 
 
+def long_screenshot(path, settings, out_dir, following):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import long_screenshot as pages
+    import photos
+    try:
+        return {"image": pages.join([path, following, *photos.split_paths(settings.get("extra_images"))],
+                                    settings, out_dir)}
+    except photos.Unreadable as exc:
+        raise ProviderError("input.unreadable", str(exc), "check the path and the file") from exc
+    except pages.Unsuitable as exc:
+        raise ProviderError("input.unsuitable", str(exc),
+                            "take the screenshots on one device, scroll less than a full screen each time and give "
+                            "them in the order they were taken") from exc
+
+
 def merge_exposures(path, settings, out_dir, following):
     if os.path.dirname(__file__) not in sys.path:
         sys.path.insert(0, os.path.dirname(__file__))
@@ -226,7 +245,26 @@ def join_continuation(path, settings, out_dir, following):
         raise ProviderError("input.unsuitable", str(exc), exc.fix) from exc
 
 
-HANDLERS = {"image.composite.merge-exposures": ("image", merge_exposures),
+def brighten_faces(path, settings, out_dir):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import photos
+    import portrait
+    try:
+        return {"image": portrait.brighten(path, settings, out_dir, _detector)}
+    except photos.Unreadable as exc:
+        raise ProviderError("input.unreadable", str(exc), "check the path and the file") from exc
+    except portrait.Unsuitable as exc:
+        raise ProviderError("input.unsuitable", str(exc),
+                            "save the photo as an 8-bit or 16-bit PNG, JPEG or TIFF first") from exc
+    except ValueError as exc:
+        raise ProviderError("input.invalid", str(exc),
+                            "check the settings with: bin/cw describe image.adjust.brighten-faces") from exc
+
+
+HANDLERS = {"image.adjust.brighten-faces": ("image", brighten_faces),
+            "image.composite.long-screenshot": ("image", long_screenshot),
+            "image.composite.merge-exposures": ("image", merge_exposures),
             "image.composite.panorama": ("image", stitch_panorama),
             "video.analyze.global-motion": ("video", global_motion_report),
             "video.analyze.track-faces": ("video", track_faces),

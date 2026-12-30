@@ -1642,9 +1642,16 @@ def _crop_svg(svg_text, padding):
     if x0 <= x1:
         min_x, max_x = x0 - padding, x1 + padding
         min_y, max_y = y0 - padding, y1 + padding
-        w = max(1.0, max_x - min_x)
-        h = max(1.0, max_y - min_y)
-        root.attrib["viewBox"] = " ".join(f"{n:g}" if abs(float(f"{n:g}") - n) < 0.001 else f"{n:.12g}" for n in (min_x, min_y, w, h))
+        w, h = max_x - min_x, max_y - min_y
+        # A canvas needs a size both ways. Artwork without one, such as a line with no width, gets a thousandth of its
+        # longer side, shared between both sides of it, and a single point gets one unit. Small artwork stays small.
+        least = max(w, h) / 1000 or 1.0
+        if w <= 0:
+            min_x, w = min_x - (least - w) / 2, least
+        if h <= 0:
+            min_y, h = min_y - (least - h) / 2, least
+        fine = min(0.001, max(w, h) / 100000)  # short numbers where they are near enough for artwork of this size
+        root.attrib["viewBox"] = " ".join(f"{n:g}" if abs(float(f"{n:g}") - n) < fine else f"{n:.12g}" for n in (min_x, min_y, w, h))
         root.attrib["width"] = f"{w * across:g}"
         root.attrib["height"] = f"{h * down:g}"
     return ET.tostring(root, encoding="unicode", xml_declaration=False), root.attrib.get("viewBox", "")
@@ -1707,7 +1714,22 @@ def _optimize_svg(svg_text, options):
                 for name in re.findall(r"[\w-]+", elem.getAttribute(attr)))
     if used & named:
         options.shorten_ids = False
-    optimized = scour_mod.scourString(svg_text, options=options)
+    # Scour drops fill="#000" and the like, because a shape has them anyway, unless a group around the shape sets
+    # another value. A colour can also reach a shape from the place where it is used, or from a style sheet.
+    # There the plain value is what holds that colour off, so it has to stay.
+    sheet = any(elem.localName == "style" and "".join(child.nodeValue or "" for child in elem.childNodes).strip()
+                for elem in elems)
+    if sheet:
+        options.style_to_xml = False        # as an attribute, a colour loses to the sheet that the style attribute beat
+        options.group_collapse = False      # rules such as "g > path" count on the groups
+    drop_defaults = scour_mod.removeDefaultAttributeValues
+    if sheet or any(elem.localName == "use" for elem in elems):
+        scour_mod.removeDefaultAttributeValues = lambda node, options, tainted=None: drop_defaults(
+            node, options, set(scour_mod.default_properties) if tainted is None else tainted)
+    try:
+        optimized = scour_mod.scourString(svg_text, options=options)
+    finally:
+        scour_mod.removeDefaultAttributeValues = drop_defaults
     if restore:
         optimized = optimized.replace(" xlink:href=", " href=").replace(f' xmlns:xlink="{_XLINK_NS}"', "", 1)
     return optimized
