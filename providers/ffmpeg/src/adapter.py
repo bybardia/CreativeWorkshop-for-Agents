@@ -28,6 +28,7 @@ import color_look  # noqa: E402
 import color_scopes  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
 import shot_overlap  # noqa: E402
+import readable_subtitles  # noqa: E402
 import subtitle_sync  # noqa: E402
 import sound_mix  # noqa: E402
 import mono_compat  # noqa: E402
@@ -3579,6 +3580,60 @@ def _ass_script(cues, s, width, height):
 
 
 
+def _caption_lines(path, out_dir):
+    """Captions of a file in any format as (start, end, text, place), with their line breaks and bold, italics and underlining."""
+    if _read_subtitles(path).strip() in ("", "WEBVTT"):
+        return []
+    with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+        if path.lower().endswith((".ass", ".ssa")):         # drawings are not words
+            words = os.path.join(stage, "words.ass")
+            with open(words, "w", encoding="utf-8", newline="\n") as f:
+                f.writelines(line + "\n" for line in _read_subtitles(path).split("\n") if not re.search(r"\\p[1-9]", line))
+            path = words
+        text = _read_subtitles(video_subtitle_convert(path, {"format": "srt"}, stage)["subtitle"]["path"])
+    cues = []
+    for block in re.split(r"(?:^|\n\n)\d+\n(?=\d+:\d\d:\d\d,\d{3} --> )", text)[1:]:
+        times, _, words = block.partition("\n")
+        start, end = (_parse_srt_time(clock) for clock in CUE_TIMES.match(times).groups())
+        place = "".join(re.findall(r"\{\\an\d\}", words)[:1])
+        words = re.sub(r"\{\\an\d\}|<(?!/?[biu]>)/?[a-zA-Z][^>]*>", "", words)
+        lines = [" ".join(line.split()) for line in words.split("\n") if line.strip()]
+        if lines:
+            cues.append((start, end, "\n".join(lines), place))
+    return cues
+
+
+def video_subtitle_make_readable(inp, s, out_dir):
+    before = _caption_lines(inp, out_dir)
+    if not before:
+        raise ValueError("the subtitle file contains no captions")
+    speed, shortest = float(s.get("reading_speed", 17)), float(s.get("shortest", 1))
+    fmt, cues = str(s.get("format", "srt")), []
+    for place in dict.fromkeys(cue[3] for cue in before):   # captions at the top and the bottom do not share their time
+        tidy = readable_subtitles.tidy([cue[:3] for cue in before if cue[3] == place], speed, int(s.get("line_length", 42)),
+                                       int(s.get("max_lines", 2)), shortest)
+        cues += [(start, end, place + words) for start, end, words in tidy]
+    cues.sort(key=lambda cue: cue[0])
+
+    def clock(seconds):
+        ms = round(seconds * 1000)
+        return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+    with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+        made = os.path.join(stage, "readable.srt")
+        with open(made, "w", encoding="utf-8", newline="\n") as f:
+            f.writelines(f"{n}\n{clock(start)} --> {clock(end)}\n{words}\n\n" for n, (start, end, words) in enumerate(cues, 1))
+        out = os.path.join(out_dir, f"subtitles.{fmt}")
+        if fmt == "srt":
+            shutil.move(made, out)
+        else:
+            video_subtitle_convert(made, {"format": fmt}, out_dir)
+    fast = [readable_subtitles.too_fast([(start, end, re.sub(r"\{\\an\d\}", "", words)) for start, end, words, *_ in group], speed, shortest)
+            for group in (before, cues)]
+    return {"subtitle": {"path": out, "format": fmt, "props": {
+        "format": fmt, "captions": len(cues), "too_fast_before": len(fast[0]), "too_fast": len(fast[1]),
+        "too_fast_at": [clock(cue[0]) for cue in fast[1][:20]]}}}
+
+
 def video_subtitle_sync(inp, s, out_dir, video=None):
     if not video:
         raise ValueError("give the video whose soundtrack the captions should follow")
@@ -5056,6 +5111,7 @@ HANDLERS = {
     "video.subtitle.add-track": ("video", video_subtitle_add_track),
     "video.subtitle.burn-in": ("video", video_subtitle_burn_in),
     "video.subtitle.convert": ("subtitle", video_subtitle_convert),
+    "video.subtitle.make-readable": ("subtitle", video_subtitle_make_readable),
     "video.subtitle.sync": ("subtitle", video_subtitle_sync),
     "video.timeline.apply-edit-blueprint": ("video", video_timeline_apply_edit_blueprint),
     "video.timeline.auto-clip": ("video", video_timeline_auto_clip),

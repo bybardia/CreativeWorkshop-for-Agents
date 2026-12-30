@@ -6183,5 +6183,90 @@ class BeforeAfterTests(VideoFixture):
             self.compare(self.film("a.mp4", "red"), self.clip("s.wav", "-f", "lavfi", "-i", "sine=d=1"), True)
 
 
+class ReadableSubtitlesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def fix(self, text, name="in.srt", **settings):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        made = adapter.video_subtitle_make_readable(path, settings, self.tmp)["subtitle"]
+        with open(made["path"], encoding="utf-8") as f:
+            return f.read(), made["props"]
+
+    def test_fast_captions_get_silence_and_long_ones_are_split(self):
+        text, props = self.fix(
+            "1\n00:00:02,000 --> 00:00:07,000\nToday we build a small shelf from a single wooden board. You only need three tools, "
+            "and all of them fit in a drawer.\n\n"
+            "2\n00:00:12,000 --> 00:00:13,000\n<i>Measure the wall twice, then mark both ends.</i>\n\n"
+            "3\n00:00:20,000 --> 00:00:23,000\n- Is it straight?\n- Almost.\n")
+        self.assertEqual(text, "1\n00:00:01,500 --> 00:00:04,794\nToday we build a small shelf\nfrom a single wooden board.\n\n"
+                               "2\n00:00:04,794 --> 00:00:08,265\nYou only need three tools,\nand all of them fit in a drawer.\n\n"
+                               "3\n00:00:12,000 --> 00:00:14,588\n<i>Measure the wall twice,\nthen mark both ends.</i>\n\n"
+                               "4\n00:00:20,000 --> 00:00:23,000\n- Is it straight?\n- Almost.\n\n")
+        self.assertEqual((props["captions"], props["too_fast_before"], props["too_fast"]), (4, 2, 0))
+
+    def test_flashes_join_only_what_is_said_right_next_to_them(self):
+        cues = [(0, 3, "One moment."), (5, 5.3, "Ready?"), (5.3, 5.9, "Let's go."), (5.9, 9, "Up we climb.")]
+        made = adapter.readable_subtitles.tidy(cues)
+        self.assertEqual([words for _, _, words in made], ["One moment.", "Ready? Let's go.", "Up we climb."])
+        self.assertGreaterEqual(made[1][0], 4.5)
+
+    def test_captions_without_room_are_reported(self):
+        words = "This person talks so fast that nobody can read it."
+        text, props = self.fix("".join(f"{n}\n00:00:0{n},000 --> 00:00:0{n + 1},000\n{words}\n\n" for n in range(1, 6)))
+        self.assertEqual(text.replace("\n", " ").count(words), 5)
+        self.assertEqual((props["too_fast_before"], props["too_fast"]), (5, 4))
+        self.assertEqual(len(props["too_fast_at"]), 4)
+
+    def test_every_format_and_place(self):
+        web = "WEBVTT\n\nNOTE nobody sees this\n\n00:01.000 --> 00:01.200\n<v Ana>Salt &amp; <i>bread</i>\n"
+        self.assertIn("00:00:01,000 --> 00:00:02,000\nSalt & <i>bread</i>\n", self.fix(web, "in.vtt")[0])
+        self.assertIn("Salt &amp; <i>bread</i>", self.fix(web, "in.vtt", format="vtt")[0])
+        styled = ("[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, "
+                  "Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an8}A sign\n"
+                  "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Some\\Nwords\n"
+                  "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\p1}m 0 0 l 9 9{\\p0}\n")
+        text, props = self.fix(styled, "in.ass")
+        self.assertIn("{\\an8}A sign\n", text)
+        self.assertIn("Some\nwords\n", text)
+        self.assertEqual(props["captions"], 2)
+
+    def test_text_without_spaces(self):
+        words = "\u4eca\u65e5\u306f\u6728\u306e\u68da\u3092\u4f5c\u308a\u307e\u3059\u3002" * 4
+        made = adapter.readable_subtitles.tidy([(0, 9, words)], longest=24)
+        self.assertEqual("".join(text.replace("\n", "") for _, _, text in made), words)
+        self.assertTrue(all(adapter.readable_subtitles.width(line) <= 24 for _, _, text in made for line in text.split("\n")))
+
+    def test_no_words_are_lost_and_no_captions_collide(self):
+        import random
+        chance = random.Random(3)
+        vocabulary = "a to the wooden <i>shelf</i> cut, sure. what? extraordinarily".split()
+
+        def words(cues):
+            return re.sub("</?i>", "", " ".join(text for _, _, text in cues)).split()
+        for _ in range(200):
+            at, cues = 0, []
+            for _ in range(12):
+                at += chance.choice([0, 0, 0.1, 2])
+                long = chance.uniform(0.2, 5)
+                cues.append((at, at + long, " ".join(chance.choices(vocabulary, k=chance.randint(1, 30)))))
+                at += long
+            longest, most = chance.choice([15, 25, 42]), chance.choice([1, 2, 3])
+            made = adapter.readable_subtitles.tidy(cues, longest=longest, most_lines=most)
+            self.assertEqual(words(made), words(cues))
+            self.assertTrue(all(b[0] >= a[1] - 1e-6 and a[1] > a[0] for a, b in zip(made, made[1:])))
+            for _, _, text in made:
+                self.assertLessEqual(len(text.split("\n")), most)
+                self.assertTrue(all(adapter.readable_subtitles.width(line) <= longest for line in text.split("\n")))
+                self.assertEqual(text.count("<i>"), text.count("</i>"))
+
+    def test_an_empty_file_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "contains no captions"):
+            self.fix("")
+
+
 if __name__ == "__main__":
     unittest.main()
