@@ -14,9 +14,11 @@ import numpy as np
 import soundfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+import dynamic_range  # noqa: E402
 import fit_music  # noqa: E402
 import melody_drums  # noqa: E402
 import mic_sync  # noqa: E402
+import multicam  # noqa: E402
 
 PROVIDER = "librosa"
 
@@ -193,6 +195,16 @@ def analyze_key(inp, s, out_dir):
                               "confidence": report["confidence"]}}}
 
 
+def analyze_dynamic_range(inp, s, out_dir):
+    if float(s.get("hop_sec", 1.0)) > float(s.get("window_sec", 3.0)):
+        raise Stop(
+            f"hop_sec ({s.get('hop_sec')}) cannot be larger than window_sec ({s.get('window_sec')})",
+            "set hop_sec to at most window_sec",
+        )
+    y, sr = _read(inp, out_dir)
+    return dynamic_range.analyze(y, sr, s, out_dir)
+
+
 def separate_melody_drums(inp, s, out_dir):
     y, sr = _read(inp, out_dir)
     return melody_drums.write(np.atleast_2d(y), sr, float(s.get("strictness", 1)), str(s.get("format", "wav")), out_dir)
@@ -203,14 +215,18 @@ HANDLERS = {
     "audio.analyze.tempo": analyze_tempo,
     "audio.analyze.pitch": analyze_pitch,
     "audio.analyze.key": analyze_key,
+    "audio.analyze.dynamic-range": analyze_dynamic_range,
     "audio.edit.fit-length": fit_music.fit,
     "audio.separate.melody-drums": separate_melody_drums,
 }
 VIDEO_HANDLERS = {"video.audio.sync": mic_sync.sync}
+ARCHIVE_HANDLERS = {"video.timeline.multicam": multicam.invoke}
 
 
 def invoke(params):
     cap = params["capability"].split("@")[0]
+    if cap in ARCHIVE_HANDLERS:
+        return {"outputs": ARCHIVE_HANDLERS[cap](params["inputs"], params["settings"], params["output_dir"])}
     if cap in VIDEO_HANDLERS:
         inputs = params["inputs"]
         return {"outputs": VIDEO_HANDLERS[cap](inputs["video"]["path"], inputs["audio"]["path"],
@@ -223,7 +239,7 @@ def invoke(params):
 
 def describe(_params):
     return {"provider": PROVIDER, "upstream_version": librosa.__version__,
-            "bindings": [f"{k}@1" for k in (*HANDLERS, *VIDEO_HANDLERS)]}
+            "bindings": [f"{k}@1" for k in (*HANDLERS, *VIDEO_HANDLERS, *ARCHIVE_HANDLERS)]}
 
 
 METHODS = {"describe": describe, "invoke": invoke}
