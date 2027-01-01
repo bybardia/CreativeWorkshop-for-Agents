@@ -7,11 +7,13 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 import zipfile
+import zlib
 
 import fitz
 from PIL import Image, ImageChops, ImageCms, ImageDraw, ImageStat
@@ -3183,6 +3185,25 @@ class BrickMosaicTests(AdapterTestCase):
         counts = {name: count for name, _, count in mixed}
         self.assertIn("Light bluish gray", counts)
         self.assertGreater(counts["Light bluish gray"], sum(counts.values()) // 4)
+
+    def test_a_deep_colour_key_cannot_hide_an_opaque_plate(self):
+        def chunk(name, data):
+            return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+        for bits, key in ((8, (200, 12, 5)), (16, (51400, 3084, 1285))):
+            pixel = struct.Struct(">3B" if bits == 8 else ">3H")
+            row = pixel.pack(*key) * 32 + pixel.pack(key[0] + 1, *key[1:]) * 32 + pixel.pack(0, 0, 0) * 32
+            with open(os.path.join(self.tmp, "logo.png"), "wb") as out:
+                out.write(b"\x89PNG\r\n\x1a\n")
+                out.write(chunk(b"IHDR", struct.pack(">IIBBBBB", 96, 32, bits, 2, 0, 0, 0)))
+                out.write(chunk(b"tRNS", struct.pack(">3H", *key)))
+                out.write(chunk(b"IDAT", zlib.compress((b"\0" + row) * 32)))
+                out.write(chunk(b"IEND", b""))
+            plan = self.build(None, "logo.png", sizes="single")
+            if bits == 8:
+                self.assertIn(("Red", "1x1", 256), self.bought(plan))
+            else:
+                self.assertIn("16-bit RGB", plan)
 
     def test_rotated_raw_tiff_has_the_same_plan_as_the_upright_picture(self):
         picture = Image.new("L", (90, 54), 200)

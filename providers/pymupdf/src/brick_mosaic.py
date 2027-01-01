@@ -53,6 +53,10 @@ def _opened(path, background):
         # A phone photo (MPO) may hold a preview or a depth map as a second picture.
         if source.format != "MPO" and getattr(source, "n_frames", 1) > 1:
             raise ValueError("this file has several frames or pages. Save the one to build as its own picture")
+        # RGB16 is reduced on load. A nearby opaque colour could become part of the background.
+        if (source.format == "PNG" and source.mode == "RGB" and "transparency" in source.info
+                and any(tile.args == "RGB;16B" for tile in source.tile)):
+            raise ValueError("a 16-bit RGB transparency key can hide other colours. Export the original as RGBA first")
         picture = ImageOps.exif_transpose(source)
     if picture.mode.startswith("I;16"):         # convert() would clip 16-bit grays to white
         picture = picture.convert("I").point(lambda value: (value + 128) / 257).convert("L")
