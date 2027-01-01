@@ -48,7 +48,8 @@ def _nearest(color, allowed):
 def _opened(path, background):
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", background):
         raise ValueError(f"background {background!r} is not a hex colour such as #ffffff")
-    with Image.open(path) as source:
+    # Opening a stream avoids memory mapping raw TIFF pixels before their orientation is applied.
+    with open(path, "rb") as stream, Image.open(stream) as source:
         # A phone photo (MPO) may hold a preview or a depth map as a second picture.
         if source.format != "MPO" and getattr(source, "n_frames", 1) > 1:
             raise ValueError("this file has several frames or pages. Save the one to build as its own picture")

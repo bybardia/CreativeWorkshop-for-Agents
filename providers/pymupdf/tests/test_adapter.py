@@ -3184,6 +3184,17 @@ class BrickMosaicTests(AdapterTestCase):
         self.assertIn("Light bluish gray", counts)
         self.assertGreater(counts["Light bluish gray"], sum(counts.values()) // 4)
 
+    def test_rotated_raw_tiff_has_the_same_plan_as_the_upright_picture(self):
+        picture = Image.new("L", (90, 54), 200)
+        picture.paste(0, (0, 0, 30, 54))
+        picture.save(os.path.join(self.tmp, "turned.tif"), compression="raw", tiffinfo={274: 6})
+        expected = self.build(picture.transpose(Image.Transpose.ROTATE_270), plates_across=1)
+        actual = self.build(None, "turned.tif", plates_across=1)
+        self.assertEqual(actual["document"]["props"]["studs"], [16, 32])
+        for name in ("document", "preview", "pieces"):
+            with open(expected[name]["path"], "rb") as one, open(actual[name]["path"], "rb") as two:
+                self.assertEqual(one.read(), two.read())
+
     def test_transparent_turned_and_16_bit_pictures(self):
         clear = Image.new("RGBA", (160, 160), (0, 0, 0, 0))
         self.assertEqual(self.bought(self.build(clear, plates_across=1))[0][0], "White")
