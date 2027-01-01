@@ -127,8 +127,8 @@ def write(frames, s, out_dir):
         bars = doc[1].new_shape()
         from_top, to_bottom = max(EDGE, top - 4), min(page_high - EDGE - NOTE, top + high + 4)
         x = left - before * turn + stripe
-        while x + turn - stripe <= page_wide - EDGE + 1e-6:
-            bars.draw_rect(fitz.Rect(x * MM, from_top * MM, (x + turn - stripe) * MM, to_bottom * MM))
+        while x < page_wide - EDGE - 1e-6:
+            bars.draw_rect(fitz.Rect(x * MM, from_top * MM, min(x + turn - stripe, page_wide - EDGE) * MM, to_bottom * MM))
             x += turn
         bars.finish(color=None, fill=(0, 0, 0))
         bars.commit()

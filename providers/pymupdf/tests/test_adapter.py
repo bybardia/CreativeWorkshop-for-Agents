@@ -3118,6 +3118,18 @@ class SlidingAnimationTests(AdapterTestCase):
                 found.add(paper.getpixel((x, row)))
         return found
 
+    def test_last_bar_covers_the_right_edge_of_a_wide_picture(self):
+        pictures = [Image.new("RGB", (320, 180), (i * 20, 0, 0)) for i in range(12)]
+        for steps in (2, 4, 12):
+            out = self.weave(pictures, steps=steps, stripe=3, width=400)
+            with fitz.open(out["document"]["path"]) as doc:
+                mm = 72 / 25.4
+                right = doc[0].get_image_info()[0]["bbox"][2] / mm
+                bars = [item["rect"] for item in doc[1].get_drawings()]
+                end = max(bar.x1 for bar in bars) / mm
+                self.assertGreaterEqual(end, right - 3.01)
+                self.assertLessEqual(end, doc[1].rect.width / mm - 8 + 0.01)
+
     def test_each_step_of_the_slide_shows_one_picture(self):
         colors = [(250, 0, 0), (0, 250, 0), (0, 0, 250), (250, 250, 0)]
         frames = [Image.new("RGB", (300, 200), color) for color in colors]
