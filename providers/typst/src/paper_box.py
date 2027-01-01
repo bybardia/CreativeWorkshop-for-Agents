@@ -23,7 +23,7 @@ def carton(width, depth, height, thick):
     Everything here is in millimetres from the top left corner: the cut line, the fold lines and the faces.
     """
     wide, deep, high = width + thick, depth + thick, height + 2 * thick
-    glue, tuck = _tab(deep), max(8.0, min(15.0, deep * 0.6))
+    glue, tuck = _tab(deep), min(height - thick, max(8.0, min(15.0, deep * 0.6)))
     # Both side flaps lie under the lid, so neither may reach the middle.
     dust = min(deep * 0.75, width / 2 - PLAY)
     walls, x = [], glue

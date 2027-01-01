@@ -624,6 +624,18 @@ class PaperBoxTests(unittest.TestCase):
                     for points in net["glue"] + base["glue"]:
                         self.assertEqual(self.crossings(points), [])
 
+    def test_carton_tucks_fit_shallow_walls(self):
+        import paper_box
+        for height, thick in ((12, 0.3), (10, 1.5), (60, 0.3)):
+            with self.subTest(height=height, thick=thick):
+                net = paper_box.carton(80, 40, height, thick)
+                tuck = net["faces"]["front"][1] - (40 + thick)
+                self.assertGreaterEqual(tuck, 8)
+                self.assertLessEqual(tuck, height - thick + 1e-6)
+                if height == 60:
+                    self.assertAlmostEqual(tuck, 15)
+                self.assertEqual(self.crossings(net["cut"]), [])
+
     def test_the_default_box_fits_a4_and_repeats(self):
         made = self.make()
         self.assertEqual((made["props"]["paper"], made["props"]["pages"]), ("a4", 1))
