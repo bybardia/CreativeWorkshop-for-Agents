@@ -102,19 +102,18 @@ def studs(path, s):
     allowed = list(range(PALETTES[str(s.get("palette", "full"))]))
     most, dither = int(s.get("most_colors", 16)), bool(s.get("dither", False))
     # Leave out the colour that is missed least, until few enough are left.
-    counts = collections.Counter(_matched(pixels, size[0], allowed, False))
+    # A colour used in a mixture need not be any pixel's closest match.
+    flat = _matched(pixels, size[0], allowed, dither)
+    counts = collections.Counter(flat)
     used = sorted(counts)
-    if dither and len(used) < most:         # colours that no stud matches alone may still be of use in a mix
-        used = allowed
     while len(used) > most:
         def loss(number):
             return counts[number] * min(sum((a - b) ** 2 for a, b in zip(LAB[number], LAB[other])) for other in used if other != number)
         gone = min(used, key=lambda number: (loss(number), number))
         used.remove(gone)
         counts[_nearest(RGB[gone], used)] += counts.pop(gone, 0)
-    flat = _matched(pixels, size[0], used, dither)
     if len(set(flat)) > most:
-        flat = _matched(pixels, size[0], sorted(number for number, _ in collections.Counter(flat).most_common(most)), dither)
+        flat = _matched(pixels, size[0], used, dither)
     return [flat[row * size[0]:(row + 1) * size[0]] for row in range(size[1])]
 
 

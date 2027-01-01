@@ -3177,6 +3177,13 @@ class BrickMosaicTests(AdapterTestCase):
         self.assertEqual(set(mixed), {"White", "Light bluish gray"})
         self.assertGreater(min(mixed.values()), 80)
 
+    def test_dithering_keeps_neutral_bricks_available_in_the_full_palette(self):
+        picture = Image.new("RGB", (160, 160), "#cccccc")
+        mixed = self.bought(self.build(picture, dither=True, sizes="single"))
+        counts = {name: count for name, _, count in mixed}
+        self.assertIn("Light bluish gray", counts)
+        self.assertGreater(counts["Light bluish gray"], sum(counts.values()) // 4)
+
     def test_transparent_turned_and_16_bit_pictures(self):
         clear = Image.new("RGBA", (160, 160), (0, 0, 0, 0))
         self.assertEqual(self.bought(self.build(clear, plates_across=1))[0][0], "White")
