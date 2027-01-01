@@ -107,6 +107,12 @@ class HiddenPicture(unittest.TestCase):
         inside = [step(x, x + 1) for x in range(119)]
         self.assertLess(step(119, 0), max(inside))
 
+    def test_the_drawn_pattern_joins_top_to_bottom(self):
+        tile = hidden_picture.confetti(178, 890, hidden_picture.PALETTES["bright"], 1)
+        def change(y):
+            return sum(tile.getpixel((x, y - 1)) != tile.getpixel((x, y)) for x in range(tile.width))
+        self.assertLessEqual(change(0), max(change(y) for y in range(1, tile.height)))
+
     def test_pictures_that_hide_nothing(self):
         self.assertIn("nothing to hide", self.ask(Image.new("RGB", (100, 100), "white")))
         self.assertIn("almost one colour", self.ask(square(), Image.new("RGB", (50, 50), "red")))

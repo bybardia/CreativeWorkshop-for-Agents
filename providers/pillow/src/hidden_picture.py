@@ -36,7 +36,7 @@ def heights(image, read_as, size):
 
 
 def confetti(wide, high, colors, seed):
-    """A tile of overlapping dots that joins its own left side."""
+    """A tile of overlapping dots that joins on both axes."""
     rng = random.Random(seed)
     tile = Image.new("RGB", (wide, high), colors[-1])
     draw = ImageDraw.Draw(tile)
@@ -44,8 +44,10 @@ def confetti(wide, high, colors, seed):
         radius = max(1.0, wide * largest)
         for _ in range(int(part * wide * high / (radius * radius * 2))):
             x, y, r, color = rng.uniform(0, wide), rng.uniform(0, high), radius * rng.uniform(0.5, 1), rng.choice(colors)
-            for shift in (-wide, 0, wide):
-                draw.ellipse((x + shift - r, y - r, x + shift + r, y + r), fill=color)
+            for dx in (-wide, 0, wide):
+                for dy in (-high, 0, high):
+                    if -r <= x + dx <= wide + r and -r <= y + dy <= high + r:
+                        draw.ellipse((x + dx - r, y + dy - r, x + dx + r, y + dy + r), fill=color)
     return tile
 
 
