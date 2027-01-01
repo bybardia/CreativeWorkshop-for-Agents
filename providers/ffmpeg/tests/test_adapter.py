@@ -5358,6 +5358,24 @@ class TwoLanguagesTests(unittest.TestCase):
         with open(made["path"], encoding="utf-8") as f:
             return f.read(), made["props"]
 
+    def test_a_free_700_ms_caption_stands_alone(self):
+        for start in (0, 7):
+            first = self.srt("a.srt", [(start, start + 1, "A")])
+            second = self.srt("b.srt", [(start, start + 0.9, "B"), (start + 0.9, start + 1.7, "C")])
+            text, props = self.combine(first, second)
+            self.assertEqual(props["second_alone"], 1)
+            self.assertIn("\nC\n", text)
+
+    def test_exactly_half_the_cue_counts_at_any_offset(self):
+        for start in (0, 0.4, 3.3):
+            first = self.srt("a.srt", [(start, start + 0.8, "A")])
+            second = self.srt("b.srt", [(start + 0.4, start + 1.2, "B")])
+            text, props = self.combine(first, second)
+            self.assertEqual(props["matched"], 1)
+            self.assertIn("\nA\nB\n", text)
+            with self.assertRaisesRegex(adapter.Stop, "only 0 of 1"):
+                self.combine(first, self.srt("b.srt", [(start + 0.401, start + 1.201, "B")]))
+
     def test_long_and_short_sentences_find_each_other(self):
         text, props = self.combine(self.srt("en.srt", self.ENGLISH), self.srt("es.srt", self.SPANISH))
         rain = "\u00bfDormiste bien o fue otra vez la lluvia?"

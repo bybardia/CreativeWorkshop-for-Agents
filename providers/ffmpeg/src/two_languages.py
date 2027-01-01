@@ -35,11 +35,13 @@ def pair(first, second):
         nearby = range(bisect.bisect_left(starts, cue[0] - longest), bisect.bisect_left(starts, cue[1]))
         near = [n for n in nearby if _shared(first[n], cue) > 0]
         length = cue[1] - cue[0]
-        chosen = [n for n in near if _shared(first[n], cue) >= SHARED * min(length, first[n][1] - first[n][0])]
+        # Input cues are normalized through SRT. Compare in milliseconds so offsets cannot change an exact tie.
+        chosen = [n for n in near if round(_shared(first[n], cue) * 1000)
+                  >= SHARED * round(min(length, first[n][1] - first[n][0]) * 1000)]
         matched += bool(chosen)
         if not chosen and near:
             start, end = _free(cue, [first[n] for n in near])
-            if end - start < BRIEF:
+            if round((end - start) * 1000) < BRIEF * 1000:
                 chosen = [max(near, key=lambda n: _shared(first[n], cue))]
             else:
                 cue = (start, end, cue[2])
