@@ -1,10 +1,12 @@
 """The hidden-picture utility, run inside the Pillow environment."""
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 from PIL import Image, ImageChops, ImageDraw, ImageStat
 
@@ -116,6 +118,25 @@ class HiddenPicture(unittest.TestCase):
     def test_pictures_that_hide_nothing(self):
         self.assertIn("nothing to hide", self.ask(Image.new("RGB", (100, 100), "white")))
         self.assertIn("almost one colour", self.ask(square(), Image.new("RGB", (50, 50), "red")))
+
+    def test_deep_colour_key_does_not_hide_its_neighbour(self):
+        def chunk(name, data):
+            return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+        key = (51400, 3084, 1285)
+        row = struct.pack(">B9H", 0, *key, key[0] + 1, *key[1:], 0, 0, 0)
+        path = os.path.join(self.dir, "key.png")
+        with open(path, "wb") as out:
+            out.write(b"\x89PNG\r\n\x1a\n")
+            out.write(chunk(b"IHDR", struct.pack(">IIBBBBB", 3, 1, 16, 2, 0, 0, 0)))
+            out.write(chunk(b"tRNS", struct.pack(">3H", *key)))
+            out.write(chunk(b"IDAT", zlib.compress(row)))
+            out.write(chunk(b"IEND", b""))
+        from image_inputs import _open
+        keyed = _open({"path": path})
+        for source, pattern in ((keyed, None), (square(), keyed)):
+            with self.assertRaisesRegex(ValueError, "16-bit RGB"):
+                hidden_picture.make(source, {"width": 600}, self.dir, pattern)
 
 
 if __name__ == "__main__":

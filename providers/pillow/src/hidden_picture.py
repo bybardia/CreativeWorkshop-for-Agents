@@ -96,6 +96,11 @@ def weave(near, tile, distance):
 
 
 def make(image, settings, out_dir, pattern=None):
+    # Losing a colour to a rounded transparency key would silently change the silhouette or tile.
+    for source in (image, pattern):
+        if (source is not None and source.mode == "RGB" and source.info.get("depth_loss")
+                and "transparency" in source.info):
+            raise ValueError("a 16-bit RGB transparency key can hide other colours. Export the original as RGBA first")
     wide = int(settings.get("width", 1600))
     high = max(1, round(wide * image.height / image.width))
     if high > 4 * wide:
