@@ -22,7 +22,9 @@ def outline(whole, border, fine):
     shape = solid.plate(solid.outer(whole), "contour", border, fine)
     shape = _grown(_grown(shape, SOFT), -SOFT)                  # inner corners
     rounded = _grown(_grown(shape, -SOFT), SOFT)                # outer corners
-    shape = rounded if len(rounded.decompose()) == 1 else shape
+    # A narrow stem can disappear without splitting the outline. Keep it if rounding reaches past the corner radius.
+    if len(rounded.decompose()) == 1 and (shape - _grown(rounded, SOFT)).is_empty():
+        shape = rounded
     return solid.clean(solid.outer(shape), fine)
 
 

@@ -533,6 +533,13 @@ class CookieCutterTests(unittest.TestCase):
         self.assertEqual(model.pieces(), 1)
         self.assertEqual(len(self.across(model, 10).to_polygons()), 2)              # one wall round one opening
 
+    def test_rounding_keeps_a_narrow_stem_and_warns_about_it(self):
+        body = '<circle cx="25" cy="25" r="25"/><rect x="45" y="24.25" width="25" height="1.5"/>'
+        made = self.cut(body, "0 0 70 50", size=70, border=0, stamp="none")
+        self.assertAlmostEqual(made["props"]["cookie_mm"][0], 70, delta=0.1)
+        self.assertIn("may break off", made["props"]["warnings"][0])
+        self.assertTrue(read_stl(made["path"]).closed())
+
     def test_plain_shapes_and_narrow_parts_are_reported(self):
         plain = self.cut('<rect width="100" height="100"/>', border=0)
         self.assertEqual(plain["props"]["parts"], ["cutter"])
